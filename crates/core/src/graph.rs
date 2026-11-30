@@ -1,7 +1,8 @@
 //! The map as a tree for drawing: the LAN gateway (or a virtual root) in the centre, networks as
 //! hubs (a LAN subnet, the tailnet, each VPC and its subnets, each WireGuard interface) and
 //! devices under the hub of their first visible layer. A device on more layers gets overlay
-//! edges to its other hubs.
+//! edges to its other hubs. A server's containers hang from its own Containers hub, which
+//! hangs from the server.
 use crate::db::MapData;
 use crate::model::{DeviceId, Layer, NetworkId};
 
@@ -97,7 +98,15 @@ pub fn build(map: &MapData, opts: &GraphOpts) -> Graph {
     let is_bridge = |id: Option<NetworkId>| id.and_then(|n| map.network(n)).is_some_and(|n| n.fact("bridge").is_some());
     let mut devices: Vec<_> = map.devices.iter().filter(|d| Some(d.id) != gw_dev).collect();
     devices.sort_by_key(|d| (d.name.to_lowercase(), d.id));
+    let mut containers = Vec::new();
     for d in devices {
+        if let Some(server) = d.container_host() {
+            // gone from the server: kept on the map only when saved
+            if visible(Layer::Containers) && (d.saved || !crate::containers::removed(d)) {
+                containers.push((d, server));
+            }
+            continue;
+        }
         let mut addrs: Vec<_> = d.addrs.iter().filter(|a| visible(a.layer)).collect();
         if addrs.is_empty() && !(d.addrs.is_empty() && d.saved) {
             continue;
@@ -128,7 +137,32 @@ pub fn build(map: &MapData, opts: &GraphOpts) -> Graph {
             }
         }
     }
+    for (d, server) in containers {
+        let Some(hub) = map.network_by_key(&crate::containers::network_key(server)).and_then(|n| g.index_of(NodeRef::Network(n.id))) else { continue };
+        g.nodes.push(GNode { node: NodeRef::Device(d.id), parent: Some(hub), layer: Some(Layer::Containers), key: format!("1{}{:010}", d.name.to_lowercase(), d.id) });
+    }
+    // a Containers hub hangs from its server (or the centre when the server isn't drawn); one
+    // without a container left to show isn't drawn
+    for n in map.networks.iter().filter(|n| n.layer == Layer::Containers) {
+        let Some(h) = g.index_of(NodeRef::Network(n.id)) else { continue };
+        if let Some(s) = n.fact("host_device").and_then(|v| v.parse().ok()).and_then(|id: DeviceId| g.index_of(NodeRef::Device(id))) {
+            g.nodes[h].parent = Some(s);
+        }
+    }
+    let empty: Vec<usize> = (0..g.nodes.len()).filter(|&i| g.nodes[i].layer == Some(Layer::Containers) && matches!(g.nodes[i].node, NodeRef::Network(_)) && !g.nodes.iter().any(|c| c.parent == Some(i))).collect();
+    if !empty.is_empty() {
+        g = without(g, &empty);
+    }
     g
+}
+
+/// The graph minus some leaf nodes, parents and overlay re-indexed.
+fn without(g: Graph, drop: &[usize]) -> Graph {
+    let keep: Vec<usize> = (0..g.nodes.len()).filter(|i| !drop.contains(i)).collect();
+    let new_index = |old: usize| keep.iter().position(|&k| k == old);
+    let nodes = keep.iter().map(|&i| GNode { parent: g.nodes[i].parent.and_then(new_index), ..g.nodes[i].clone() }).collect();
+    let overlay = g.overlay.iter().filter_map(|(d, h, l)| Some((new_index(*d)?, new_index(*h)?, *l))).collect();
+    Graph { nodes, overlay }
 }
 
 #[cfg(test)]
@@ -187,6 +221,39 @@ pub(crate) mod tests {
         let me = g.index_of(NodeRef::Device(last)).unwrap();
         let r = |i: usize| (p.pos[i].0.powi(2) + p.pos[i].1.powi(2)).sqrt();
         assert!(g.children(0).iter().all(|&i| r(me) <= r(i) + 0.1), "on the innermost ring");
+    }
+
+    #[test]
+    fn containers_hang_from_their_server() {
+        let mut m = sample();
+        let server = Device { id: 6, name: "kvm8".into(), kind: DeviceKind::Server, addrs: vec![Addr { ip: "100.64.0.8".parse().unwrap(), layer: Layer::Tailscale, network: Some(2), source: Source::Tailscale, last_seen: 0 }], ..Default::default() };
+        m.devices.push(server.clone());
+        let snap = crate::discover::containers::parse_output(&crate::discover::containers::tests::output(), "").unwrap();
+        crate::identity::ingest(&mut m, &crate::containers::discovery(&server, &snap), 10);
+        let g = build(&m, &GraphOpts::default());
+        let hub = g.index_of(NodeRef::Network(m.network_by_key("containers:6").unwrap().id)).unwrap();
+        assert_eq!(g.nodes[hub].parent, g.index_of(NodeRef::Device(6)), "the hub hangs from the server");
+        assert_eq!(g.children(hub).len(), 5);
+        assert!(g.children(hub).iter().all(|&c| g.nodes[c].layer == Some(Layer::Containers)));
+        for mode in [crate::layout::Mode::Radial, crate::layout::Mode::BySubnet, crate::layout::Mode::ByNetwork] {
+            let p = crate::layout::layout(&g, mode);
+            let srv = g.index_of(NodeRef::Device(6)).unwrap();
+            assert_ne!(p.pos[srv], (0., 0.), "{mode:?}: the server is placed though it has children");
+            let mut seen: Vec<(i32, i32)> = g.children(hub).iter().map(|&c| (p.pos[c].0 as i32, p.pos[c].1 as i32)).collect();
+            seen.sort();
+            seen.dedup();
+            assert_eq!(seen.len(), 5, "{mode:?}: no two containers on the same spot");
+        }
+        // the layer hidden: neither hub nor containers
+        let g = build(&m, &GraphOpts { layers: Layer::ALL.into_iter().filter(|l| *l != Layer::Containers).collect(), ..Default::default() });
+        assert!(g.nodes.iter().all(|n| n.layer != Some(Layer::Containers)));
+        // a removed, unsaved container is not drawn; when none is left, neither is the hub
+        for d in m.devices.iter_mut().filter(|d| d.container_host().is_some()) {
+            d.set_fact("state", "removed");
+        }
+        let g = build(&m, &GraphOpts::default());
+        assert!(g.nodes.iter().all(|n| n.layer != Some(Layer::Containers)));
+        assert!(g.nodes.iter().all(|n| n.parent.is_none_or(|p| p < g.nodes.len())));
     }
 
     #[test]

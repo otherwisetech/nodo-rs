@@ -37,6 +37,10 @@ pub struct DiscState {
     pub runs: Vec<(Source, SourceRun)>,
     /// Tailscale's CLI is installed (looked up once); it then runs with every refresh.
     pub tailscale_found: Option<bool>,
+    /// Servers whose containers are being read right now.
+    pub containers: Vec<DeviceId>,
+    /// The last Containers run of each server, for the Sources panel.
+    pub container_runs: Vec<(DeviceId, SourceRun)>,
     auto_gen: u64,
 }
 
@@ -59,6 +63,8 @@ impl SourceRun {
 pub enum AlertKind {
     Down { minutes: i64 },
     New,
+    /// A container restarting or unhealthy for too long, or restarting over and over.
+    Container { cause: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -225,6 +231,7 @@ impl NodoApp {
                 this.tidy_this_computer(&runtimes, cx);
                 // after the LAN devices are in, so tailnet nodes can join them
                 this.auto_tailscale(cx);
+                this.auto_containers(cx);
             })
             .ok();
         })
@@ -393,6 +400,93 @@ impl NodoApp {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Every server with Containers on, read again (on open, ⌘R, every few minutes).
+    fn auto_containers(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<DeviceId> = self.doc.as_ref().map(|d| nodo_core::containers::servers(&d.data).iter().map(|x| x.id).collect()).unwrap_or_default();
+        for id in ids {
+            self.discover_containers(id, false, cx);
+        }
+    }
+
+    /// Read one server's containers over SSH (read-only `docker` commands, see
+    /// `nodo_core::discover::containers`). `manual`: problems also show as a toast.
+    pub fn discover_containers(&mut self, server: DeviceId, manual: bool, cx: &mut Context<Self>) {
+        if self.disc.containers.contains(&server) {
+            return;
+        }
+        let Some(doc) = &self.doc else { return };
+        let Some(dev) = doc.data.device(server) else { return };
+        let target = nodo_core::containers::ssh_target(&doc.data, dev);
+        let user = nodo_core::remote::ssh_user(dev);
+        self.disc.containers.push(server);
+        let task = cx.background_executor().spawn(async move { target.and_then(|(u, h)| nodo_core::discover::containers::fetch(u.as_deref(), &h)) });
+        cx.spawn(async move |this, cx| {
+            let r = task.await;
+            this.update(cx, |this, cx| {
+                this.disc.containers.retain(|x| *x != server);
+                this.fold_containers(server, r, user, manual, cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn fold_containers(&mut self, server: DeviceId, r: Result<nodo_core::discover::containers::Snapshot, nodo_core::discover::containers::FetchError>, user: Option<String>, manual: bool, cx: &mut Context<Self>) {
+        let now = nodo_core::time::now();
+        let after = self.monitor_config().down_after.as_secs() as i64;
+        let run = match r {
+            Ok(snap) => {
+                let Some(doc) = self.doc.as_mut() else { return };
+                match doc.apply_containers(server, &snap, now, after) {
+                    Ok(a) => {
+                        let name_of = |this: &Self, id: DeviceId| this.doc.as_ref().and_then(|doc| doc.data.device(id)).map(|d| d.name.clone()).unwrap_or_default();
+                        let server_name = name_of(self, server);
+                        for (id, cause) in &a.opened {
+                            let name = name_of(self, *id);
+                            self.mon.alerts.insert(0, Alert { at: now, device: *id, kind: AlertKind::Container { cause: cause.clone() }, name: name.clone() });
+                            let body = i18n::t!("app.alert.container_body", name = name, server = server_name.clone(), cause = cause.clone());
+                            notify(&i18n::t!("app.alert.container_title"), &body);
+                            self.toast(body, cx);
+                        }
+                        if !a.opened.is_empty() || !a.closed.is_empty() {
+                            self.reload_service_history();
+                        }
+                        SourceRun { at: now, devices: a.count, error: None }
+                    }
+                    Err(e) => SourceRun { at: now, devices: 0, error: Some(i18n::t!("app.error.save", detail = e)) },
+                }
+            }
+            Err(e) => {
+                let msg = nodo_core::discover::containers::message(&e, user.as_deref());
+                if manual {
+                    self.toast(msg.clone(), cx);
+                }
+                SourceRun { at: now, devices: 0, error: Some(msg) }
+            }
+        };
+        self.disc.container_runs.retain(|(s, _)| *s != server);
+        self.disc.container_runs.push((server, run));
+        self.retarget();
+        self.touch(cx);
+    }
+
+    /// Turn Containers on or off for a server; on reads it right away.
+    pub fn toggle_containers(&mut self, server: DeviceId, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        let on = !doc.data.device(server).is_some_and(nodo_core::containers::enabled);
+        if let Err(e) = doc.set_containers(server, on) {
+            self.toast(i18n::t!("app.error.save", detail = e), cx);
+            return;
+        }
+        if on {
+            self.discover_containers(server, true, cx);
+        } else {
+            self.disc.container_runs.retain(|(s, _)| *s != server);
+        }
+        self.touch(cx);
     }
 
     pub fn run_aws(&mut self, profile: String, regions: Vec<String>, cx: &mut Context<Self>) {

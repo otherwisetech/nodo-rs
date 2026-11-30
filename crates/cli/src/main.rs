@@ -1,5 +1,6 @@
 //! `nodo`: Nodo's maps from a terminal or an agent, without the window. Same core as the app:
-//! `nodo list --json`, `nodo show <device>`, `nodo scan --passive [--save]`.
+//! `nodo list --json`, `nodo show <device>`, `nodo scan --passive [--save]`,
+//! `nodo containers [device] [--json]`.
 mod background;
 mod mcp;
 
@@ -337,6 +338,77 @@ fn cmd_scan(a: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// `nodo containers [device] [--json] [--save]`: read a server's containers now over SSH (the
+/// given one, else every server with Containers on); `--save` merges them into the map.
+fn cmd_containers(a: &Args) -> Result<(), String> {
+    use nodo_core::discover::containers as dc;
+    let path = map_path(a)?;
+    let mut doc = if a.save { Some(Doc::open(&path).map_err(|e| format!("{}: {e}", path.display()))?) } else { None };
+    let m = match &doc {
+        Some(d) => d.data.clone(),
+        None => load(a)?.1,
+    };
+    let servers: Vec<Device> = match a.rest.first() {
+        Some(q) => vec![find(&m, q)?.clone()],
+        None => nodo_core::containers::servers(&m).into_iter().cloned().collect(),
+    };
+    if servers.is_empty() {
+        return Err(i18n::t!("cli.containers.none"));
+    }
+    let after = doc.as_ref().and_then(|d| d.setting("alert_down_minutes")).and_then(|v| v.parse::<i64>().ok()).unwrap_or(5) * 60;
+    let mut out = Vec::new();
+    let mut failed = false;
+    for srv in &servers {
+        let target = nodo_core::containers::ssh_target(&m, srv);
+        let r = target.clone().and_then(|(user, host)| dc::fetch(user.as_deref(), &host));
+        let user = target.as_ref().ok().and_then(|(u, _)| u.clone());
+        match &r {
+            Ok(snap) => {
+                if let Some(doc) = doc.as_mut() {
+                    let x = doc.apply_containers(srv.id, snap, nodo_core::time::now(), after).map_err(|e| e.to_string())?;
+                    eprintln!("{}", i18n::t!("cli.scan.saved", map = path.display(), new = x.applied.report.new.len(), updated = x.applied.report.updated.len()));
+                }
+            }
+            Err(e) => {
+                failed = true;
+                eprintln!("{}: {}", srv.name, dc::message(e, user.as_deref())); // i18n-ok: name prefix
+            }
+        }
+        out.push((srv, target.ok().map(|(_, h)| h), r));
+    }
+    if a.json {
+        let v: Vec<serde_json::Value> = out
+            .iter()
+            .map(|(srv, host, r)| match r {
+                Ok(snap) => serde_json::json!({
+                    "server": srv.name, "device": srv.id, "host": host, "ok": true, "swarm": snap.swarm,
+                    "containers": snap.containers.iter().map(|c| serde_json::json!({
+                        "name": c.name, "key": c.key(), "id": c.id, "image": c.image, "state": c.state().id(), "health": c.health.map(|h| h.id()),
+                        "status": c.status, "uptime_s": c.uptime_s, "exit_code": c.exit_code, "ports": c.ports_raw, "cpu": c.cpu, "memory": c.mem, "memory_pct": c.mem_pct,
+                        "traefik_hosts": dc::traefik_hosts(&c.labels).into_iter().map(|(h, _)| h).collect::<Vec<_>>(),
+                    })).collect::<Vec<_>>(),
+                    "services": snap.services.iter().map(|x| serde_json::json!({"name": x.name, "mode": x.mode, "image": x.image, "running": x.running, "desired": x.desired})).collect::<Vec<_>>(),
+                }),
+                Err(e) => serde_json::json!({"server": srv.name, "device": srv.id, "host": host, "ok": false, "error": dc::message(e, nodo_core::remote::ssh_user(srv).as_deref())}),
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+    } else {
+        for (srv, _, r) in &out {
+            let Ok(snap) = r else { continue };
+            println!("{}", i18n::tn!("cli.containers.header", snap.containers.len(), server = srv.name.clone()));
+            println!("{}{}{}{}{}{}", pad(&i18n::t!("cli.col.name"), 30), pad(&i18n::t!("cli.containers.col_state"), 12), pad(&i18n::t!("cli.containers.col_health"), 11), pad("CPU", 9), pad(&i18n::t!("cli.containers.col_memory"), 24), i18n::t!("cli.containers.col_image")); // i18n-ok: column
+            for c in &snap.containers {
+                println!("{}{}{}{}{}{}", pad(&c.key(), 30), pad(c.state().id(), 12), pad(c.health.map(|h| h.id()).unwrap_or("-"), 11), pad(c.cpu.as_deref().unwrap_or("-"), 9), pad(c.mem.as_deref().unwrap_or("-"), 24), c.image);
+            }
+            for x in &snap.services {
+                println!("  {} {}/{} {}", pad(&x.name, 28), x.running, x.desired, x.mode); // i18n-ok: layout
+            }
+        }
+    }
+    if failed { Err(String::new()) } else { Ok(()) }
+}
+
 /// `nodo export <svg|pdf|mermaid|csv|json> [--layout radial|subnet|network] [-o FILE]`.
 fn cmd_export(a: &Args) -> Result<(), String> {
     let format = a.rest.first().map(String::as_str).unwrap_or("json");
@@ -400,6 +472,7 @@ fn main() -> ExitCode {
         "show" => cmd_show(&a),
         "scan" => cmd_scan(&a),
         "services" | "svc" => cmd_services(&a),
+        "containers" => cmd_containers(&a),
         "export" => cmd_export(&a),
         "today" => cmd_today(&a),
         "sync" => cmd_sync(&a),

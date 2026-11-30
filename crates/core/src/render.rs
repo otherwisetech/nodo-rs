@@ -15,6 +15,7 @@ pub fn layer_color(l: Layer) -> Rgb {
         Layer::Aws => (0xF0, 0x9A, 0x20),
         Layer::WireGuard => (0xE5, 0x48, 0x4D),
         Layer::Internet => (0x5B, 0x8A, 0x72),
+        Layer::Containers => (0x14, 0xB8, 0xA6),
     }
 }
 
@@ -38,6 +39,7 @@ pub fn kind_glyph(k: DeviceKind) -> &'static str {
         DeviceKind::Iot => "IoT",
         DeviceKind::Vm => "VM",
         DeviceKind::Vpn => "VPN",
+        DeviceKind::Container => "CT",
     }
 }
 
@@ -131,6 +133,7 @@ pub fn layer_name(l: Layer) -> String {
         Layer::Aws => i18n::t!("core.layer.aws"),
         Layer::WireGuard => i18n::t!("core.layer.wireguard"),
         Layer::Internet => i18n::t!("core.layer.internet"),
+        Layer::Containers => i18n::t!("core.layer.containers"),
     }
 }
 
@@ -141,6 +144,7 @@ fn layer_glyph(l: Layer) -> &'static str {
         Layer::Aws => "AWS",
         Layer::WireGuard => "WG",
         Layer::Internet => "NET",
+        Layer::Containers => "CTR",
     }
 }
 

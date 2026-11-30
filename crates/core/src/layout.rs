@@ -5,8 +5,8 @@
 //!   devices it holds; devices fill arcs further out inside their sector.
 //! - **By subnet**: one box per hub holding its devices in a grid, boxes packed in rows under
 //!   the centre.
-//! - **By network**: one column per layer (LAN, Tailscale, AWS, WireGuard), each hub a
-//!   section of its column.
+//! - **By network**: one column per layer (LAN, Tailscale, AWS, WireGuard, Internet,
+//!   Containers), each hub a section of its column.
 use crate::graph::{Graph, NodeRef};
 use crate::model::Layer;
 use std::f32::consts::{FRAC_PI_2, TAU};
@@ -178,6 +178,12 @@ fn grid(n: usize, max_cols: usize) -> (f32, f32, Vec<(f32, f32)>) {
     (cols as f32 * CELL_W, rows as f32 * CELL_H, cells)
 }
 
+/// The devices right under a hub, the ones with a group of their own (a server's containers,
+/// this computer's VMs) included: in the grouped layouts that group is its own box.
+fn devices_under(g: &Graph, kids: &[Vec<usize>], h: usize) -> Vec<usize> {
+    kids[h].iter().copied().filter(|&k| matches!(g.nodes[k].node, NodeRef::Device(_))).collect()
+}
+
 fn layer_of(g: &Graph, i: usize) -> Layer {
     g.nodes[i].layer.unwrap_or(Layer::Lan)
 }
@@ -193,7 +199,7 @@ fn by_subnet(g: &Graph, kids: &[Vec<usize>], p: &mut Placed) {
     order.sort_by_key(|&i| (i != 0, layer_of(g, i), g.nodes[i].key.clone()));
     let mut bare_hubs = Vec::new();
     for &h in &order {
-        let leaves: Vec<usize> = kids[h].iter().copied().filter(|&k| kids[k].is_empty() && !matches!(g.nodes[k].node, NodeRef::Network(_))).collect();
+        let leaves = devices_under(g, kids, h);
         if leaves.is_empty() && h != 0 {
             bare_hubs.push(h);
         } else if !leaves.is_empty() {
@@ -258,14 +264,13 @@ fn by_network(g: &Graph, kids: &[Vec<usize>], p: &mut Placed) {
         let mut hubs: Vec<usize> = (1..g.nodes.len()).filter(|&i| matches!(g.nodes[i].node, NodeRef::Network(_)) && layer_of(g, i) == layer).collect();
         hubs.sort_by_key(|&i| (g.nodes[i].parent.is_some_and(|q| q != 0), g.nodes[i].key.clone()));
         if layer == Layer::Lan {
-            let own: Vec<usize> = kids[0].iter().copied().filter(|&k| kids[k].is_empty() && !matches!(g.nodes[k].node, NodeRef::Network(_))).collect();
+            let own = devices_under(g, kids, 0);
             if !own.is_empty() {
                 sections.push((None, own));
             }
         }
         for h in hubs {
-            let leaves: Vec<usize> = kids[h].iter().copied().filter(|&k| kids[k].is_empty() && !matches!(g.nodes[k].node, NodeRef::Network(_))).collect();
-            sections.push((Some(h), leaves));
+            sections.push((Some(h), devices_under(g, kids, h)));
         }
         if sections.is_empty() {
             continue;

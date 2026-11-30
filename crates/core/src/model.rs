@@ -1,5 +1,5 @@
 //! What a network map holds: networks (LAN subnets, a tailnet, AWS VPCs and subnets, WireGuard
-//! interfaces) and devices with their addresses, identities, services and inventory fields.
+//! interfaces, a server's containers) and devices with their addresses, identities, services and inventory fields.
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
@@ -16,10 +16,12 @@ pub enum Layer {
     WireGuard,
     /// Public addresses reached over the internet (a VPS, a remote server).
     Internet,
+    /// Docker containers on a server, read over SSH; they have no address of their own.
+    Containers,
 }
 
 impl Layer {
-    pub const ALL: [Layer; 5] = [Layer::Lan, Layer::Tailscale, Layer::Aws, Layer::WireGuard, Layer::Internet];
+    pub const ALL: [Layer; 6] = [Layer::Lan, Layer::Tailscale, Layer::Aws, Layer::WireGuard, Layer::Internet, Layer::Containers];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -28,6 +30,7 @@ impl Layer {
             Layer::Aws => "aws",
             Layer::WireGuard => "wireguard",
             Layer::Internet => "internet",
+            Layer::Containers => "containers",
         }
     }
 
@@ -58,10 +61,11 @@ pub enum DeviceKind {
     Iot,
     Vm,
     Vpn,
+    Container,
 }
 
 impl DeviceKind {
-    pub const ALL: [DeviceKind; 17] = [
+    pub const ALL: [DeviceKind; 18] = [
         DeviceKind::Unknown,
         DeviceKind::Router,
         DeviceKind::Switch,
@@ -79,6 +83,7 @@ impl DeviceKind {
         DeviceKind::Iot,
         DeviceKind::Vm,
         DeviceKind::Vpn,
+        DeviceKind::Container,
     ];
 
     pub fn id(self) -> &'static str {
@@ -100,6 +105,7 @@ impl DeviceKind {
             DeviceKind::Iot => "iot",
             DeviceKind::Vm => "vm",
             DeviceKind::Vpn => "vpn",
+            DeviceKind::Container => "container",
         }
     }
 
@@ -122,6 +128,7 @@ pub enum Source {
     Manual,
     Import,
     Monitor,
+    Containers,
 }
 
 impl Source {
@@ -137,17 +144,19 @@ impl Source {
             Source::Manual => "manual",
             Source::Import => "import",
             Source::Monitor => "monitor",
+            Source::Containers => "containers",
         }
     }
 
     pub fn from_id(s: &str) -> Source {
-        [Source::Arp, Source::Mdns, Source::Ssdp, Source::Scan, Source::Tailscale, Source::Aws, Source::WireGuard, Source::Manual, Source::Import, Source::Monitor].into_iter().find(|x| x.id() == s).unwrap_or(Source::Manual)
+        [Source::Arp, Source::Mdns, Source::Ssdp, Source::Scan, Source::Tailscale, Source::Aws, Source::WireGuard, Source::Manual, Source::Import, Source::Monitor, Source::Containers].into_iter().find(|x| x.id() == s).unwrap_or(Source::Manual)
     }
 }
 
-/// Something that names one device across IP changes. `Mac`, `TailscaleNode`, `AwsInstance` and
-/// `WgPeer` are strong (globally unique); `Mdns` (a `.local` host name) is strong on a LAN;
-/// `Host` (a bare host name) is weak and only joins devices when it is unambiguous.
+/// Something that names one device across IP changes. `Mac`, `TailscaleNode`, `AwsInstance`,
+/// `WgPeer` and `Container` (`<server id>/<container name>`) are strong (unique); `Mdns` (a
+/// `.local` host name) is strong on a LAN; `Host` (a bare host name) is weak and only joins
+/// devices when it is unambiguous.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IdentKind {
@@ -157,10 +166,11 @@ pub enum IdentKind {
     WgPeer,
     Mdns,
     Host,
+    Container,
 }
 
 impl IdentKind {
-    pub const ALL: [IdentKind; 6] = [IdentKind::Mac, IdentKind::TailscaleNode, IdentKind::AwsInstance, IdentKind::WgPeer, IdentKind::Mdns, IdentKind::Host];
+    pub const ALL: [IdentKind; 7] = [IdentKind::Mac, IdentKind::TailscaleNode, IdentKind::AwsInstance, IdentKind::WgPeer, IdentKind::Mdns, IdentKind::Host, IdentKind::Container];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -170,6 +180,7 @@ impl IdentKind {
             IdentKind::WgPeer => "wg",
             IdentKind::Mdns => "mdns",
             IdentKind::Host => "host",
+            IdentKind::Container => "container",
         }
     }
 
@@ -180,7 +191,7 @@ impl IdentKind {
     /// Higher wins when one observation matches several devices.
     pub fn strength(self) -> u8 {
         match self {
-            IdentKind::TailscaleNode | IdentKind::AwsInstance | IdentKind::WgPeer => 4,
+            IdentKind::TailscaleNode | IdentKind::AwsInstance | IdentKind::WgPeer | IdentKind::Container => 4,
             IdentKind::Mac => 3,
             IdentKind::Mdns => 2,
             IdentKind::Host => 1,
@@ -310,8 +321,16 @@ impl Device {
         self.addrs.iter().map(|a| a.ip)
     }
 
+    /// The server a container runs on (containers have no address; this places them).
+    pub fn container_host(&self) -> Option<DeviceId> {
+        self.fact(crate::containers::HOST_FACT)?.parse().ok()
+    }
+
     pub fn layers(&self) -> Vec<Layer> {
         let mut l: Vec<Layer> = self.addrs.iter().map(|a| a.layer).collect();
+        if self.container_host().is_some() {
+            l.push(Layer::Containers);
+        }
         l.sort();
         l.dedup();
         l
@@ -354,6 +373,7 @@ impl Device {
         s.extend(self.idents.iter().map(|i| i.value.clone()));
         s.extend([self.vendor.clone(), self.hostname.clone(), self.os.clone(), self.model.clone()].into_iter().flatten());
         s.extend(self.fields.iter().map(|(_, v)| v.clone()));
+        s.extend(self.facts.iter().filter(|(k, _)| crate::containers::SEARCHED_FACTS.contains(&k.as_str())).map(|(_, v)| v.clone()));
         s.join(" ").to_lowercase()
     }
 }
@@ -372,7 +392,8 @@ pub struct Network {
     #[serde(default)]
     pub parent: Option<NetworkId>,
     /// Stable key from discovery so a rescan finds the same network: `lan:192.168.1.0/24`,
-    /// `tailscale:<tailnet>`, `aws:<profile>:<region>:<vpc-id>`, `wg:<interface>`.
+    /// `tailscale:<tailnet>`, `aws:<profile>:<region>:<vpc-id>`, `wg:<interface>`,
+    /// `containers:<server device id>`.
     pub key: String,
     #[serde(default)]
     pub facts: Vec<(String, String)>,

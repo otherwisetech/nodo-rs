@@ -104,6 +104,12 @@ fn push_unique(v: &mut Vec<String>, s: String) {
     }
 }
 
+/// Saved devices go to the registry; containers don't (they are software on a server, not a
+/// machine anyone else tracks).
+fn published(d: &Device) -> bool {
+    d.saved && !d.name.trim().is_empty() && d.container_host().is_none()
+}
+
 pub fn device_card(d: &Device, uid: &str, owner: Option<Uuid>) -> Card {
     let mut c = Card::new(CardKind::Device, d.name.trim()).with_ref(APP, device_ref(d.id, uid));
     let mut dev = card::Device { vendor: d.vendor.clone(), model: d.model.clone(), os: d.os.clone(), ..Default::default() };
@@ -116,7 +122,7 @@ pub fn device_card(d: &Device, uid: &str, owner: Option<Uuid>) -> Card {
             }
             IdentKind::Mdns | IdentKind::Host => push_unique(&mut dev.hostnames, i.value.trim_end_matches('.').to_lowercase()),
             IdentKind::TailscaleNode => dev.tailscale_id = Some(i.value.clone()),
-            IdentKind::AwsInstance | IdentKind::WgPeer => {}
+            IdentKind::AwsInstance | IdentKind::WgPeer | IdentKind::Container => {}
         }
     }
     if let Some(h) = &d.hostname {
@@ -185,7 +191,7 @@ pub fn sync(store: &mut Store, data: &MapData, reg: &mut Registry) -> Result<Rep
     let link = |kind: &str, local: &str| links.iter().find(|l| l.kind == kind && l.local == local);
     let mut wanted: Vec<(&str, String, Card)> = Vec::new();
     let mut sites: Vec<String> = Vec::new();
-    for d in data.devices.iter().filter(|d| d.saved && !d.name.trim().is_empty()) {
+    for d in data.devices.iter().filter(|d| published(d)) {
         let owner = owner_card(reg, &d.owner).map(|c| c.id);
         wanted.push((DEVICE, d.id.to_string(), device_card(d, &uid, owner)));
         let loc = d.location.trim();
@@ -220,7 +226,7 @@ pub fn sync(store: &mut Store, data: &MapData, reg: &mut Registry) -> Result<Rep
     // devices deleted or taken out of the inventory, places nobody is at any more
     for l in &links {
         let alive = match l.kind.as_str() {
-            DEVICE => data.devices.iter().any(|d| d.saved && d.id.to_string() == l.local),
+            DEVICE => data.devices.iter().any(|d| published(d) && d.id.to_string() == l.local),
             _ => sites.contains(&l.local),
         };
         if alive {

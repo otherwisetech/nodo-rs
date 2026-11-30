@@ -265,6 +265,28 @@ impl NodoApp {
         self.launch(nodo_core::remote::command_line(&program, &args), cx);
     }
 
+    /// *View logs* of a container: `ssh -t user@server docker logs -f --tail 200 <name>`, in a
+    /// tab or in the terminal app as the setting says. Read-only, like everything Nodo runs there.
+    pub fn container_logs(&mut self, id: DeviceId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc.as_ref() else { return };
+        let Some(d) = doc.data.device(id).cloned() else { return };
+        let Some(server) = d.container_host().and_then(|s| doc.data.device(s)).cloned() else { return };
+        let name = d.fact("container_name").unwrap_or(&d.name).to_string();
+        let cmd = nodo_core::containers::ssh_target(&doc.data, &server).and_then(|(user, host)| nodo_core::discover::containers::logs_argv(user.as_deref(), &host, &name));
+        let (program, args) = match cmd {
+            Ok(c) => c,
+            Err(e) => {
+                self.toast(nodo_core::discover::containers::message(&e, nodo_core::remote::ssh_user(&server).as_deref()), cx);
+                return;
+            }
+        };
+        if Prefer::parse(crate::settings::Settings::load().term_prefer.as_deref()) == Prefer::External {
+            self.launch(nodo_core::remote::command_line(&program, &args), cx);
+            return;
+        }
+        self.open_tab(Spawn { program, args, cwd: home(), env: Vec::new() }, i18n::t!("app.ctr.logs_tab", name = d.name.clone()), Some(id), TabKind::Ssh, window, cx);
+    }
+
     pub fn run_tool(&mut self, id: DeviceId, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.doc.as_ref().and_then(|doc| doc.data.device(id)).cloned() else { return };
         let Some(ip) = d.primary_ip() else { return };

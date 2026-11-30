@@ -34,7 +34,7 @@ struct Tool {
 }
 
 const TOOLS: &[Tool] = &[
-    Tool { name: "incidents", description: "Service outages (incidents) in the last `days` (default 7): service, start, end (null while still down), duration in seconds and cause. Optional service id.", schema: || json!({"type": "object", "properties": {"days": {"type": "integer", "minimum": 1, "maximum": 365}, "service": {"type": "integer"}}}), write: false }, // i18n-ok: for agents
+    Tool { name: "incidents", description: "Service outages and container problems (incidents) in the last `days` (default 7): service or device (a container restarting or unhealthy), start, end (null while still going on), duration in seconds and cause. Optional service id.", schema: || json!({"type": "object", "properties": {"days": {"type": "integer", "minimum": 1, "maximum": 365}, "service": {"type": "integer"}}}), write: false }, // i18n-ok: for agents
     Tool { name: "history", description: "Recent history of the map (devices appearing, going down / up, edits), newest first; optionally for one device.", schema: || json!({"type": "object", "properties": {"device": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 500}}}), write: false }, // i18n-ok: for agents
     Tool { name: "network_map", description: "The map's structure: each network (LAN subnet, Tailscale tailnet, AWS VPC / subnet, WireGuard) with its CIDR, gateway and parent, and the devices on it (name, type, IP, online, saved); plus devices on no known network.", schema: || json!({"type": "object", "properties": {}}), write: false }, // i18n-ok: for agents
     Tool { name: "devices", description: "Devices of the map: id, name, type, primary IP, MACs, saved (in the inventory), online, owner, location. Filters: query (name, IP, MAC, host name), saved_only.", schema: || json!({"type": "object", "properties": {"query": {"type": "string"}, "saved_only": {"type": "boolean"}}}), write: false }, // i18n-ok: for agents
@@ -148,13 +148,14 @@ impl Server {
                 let days = a.get("days").and_then(Value::as_i64).unwrap_or(7).clamp(1, 365);
                 let since = now - days * DAY;
                 let services = store.services().unwrap_or_default();
-                let name_of = |id: i64| services.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+                let name_of = |id: Option<i64>| services.iter().find(|s| Some(s.id) == id).map(|s| s.name.clone()).unwrap_or_default();
+                let device_of = |id: Option<i64>| id.and_then(|d| data.device(d)).map(|d| d.name.clone());
                 let v: Vec<Value> = store
                     .incidents(a.get("service").and_then(Value::as_i64), 2000)
                     .map_err(|e| e.to_string())?
                     .into_iter()
                     .filter(|i| i.end.unwrap_or(now) >= since)
-                    .map(|i| json!({"id": i.id, "service": i.service, "service_name": name_of(i.service), "start": i.start, "end": i.end, "ongoing": i.end.is_none(), "duration_s": i.end.unwrap_or(now) - i.start, "cause": i.cause}))
+                    .map(|i| json!({"id": i.id, "service": i.service, "service_name": name_of(i.service), "device": i.device, "device_name": device_of(i.device), "start": i.start, "end": i.end, "ongoing": i.end.is_none(), "duration_s": i.end.unwrap_or(now) - i.start, "cause": i.cause}))
                     .collect();
                 Ok(json!({"since": since, "now": now, "count": v.len(), "incidents": v}))
             }

@@ -3,7 +3,7 @@
 <img src="crates/app/assets/logo/nodo-icon-512.png" width="128" alt="Nodo icon">
 
 Map and track the devices on your networks — your LAN, your Tailscale tailnet, your AWS VPCs and
-Client VPN, your WireGuard tunnels — as a living graph. Who is there, what it is, whether it is up,
+Client VPN, your WireGuard tunnels, the Docker containers on your servers — as a living graph. Who is there, what it is, whether it is up,
 and what you know about it. *Nodo* is Spanish for *node*.
 
 Native desktop app in Rust with [GPUI](https://www.gpui.rs/) and
@@ -14,8 +14,8 @@ for scripts and AI agents.
 ## Features
 
 - **Graph**: the gateway / router in the centre, subnets and networks as hubs, every device around
-  them. Layers for **LAN**, **Tailscale**, **AWS** and **WireGuard**, each its own colour and each
-  toggleable; a device on several networks (your laptop on the LAN and the tailnet) gets a dashed
+  them. Layers for **LAN**, **Tailscale**, **AWS**, **WireGuard**, **Internet** and **Containers**,
+  each its own colour and each toggleable; a device on several networks (your laptop on the LAN and the tailnet) gets a dashed
   edge to its other networks. Offline devices are greyed, down ones red. Three layouts: **radial**,
   **by subnet** (a box per subnet) and **by network** (a column per layer). Drag or scroll to pan,
   ⌘ + scroll, pinch or ⌘± to zoom, ⌘0 fits the map. **List** mode (⌘L) sorts by status, name,
@@ -51,8 +51,26 @@ for scripts and AI agents.
 - **WireGuard**: `wg show all dump` — interfaces become networks, peers devices (allowed IPs,
   endpoint, last handshake). Reading it usually needs root; Nodo then shows the
   `sudo wg show all dump > ~/nodo-wg.txt` command and imports that file.
+- **Containers** (Docker, opt-in per server): turn *Containers* on in a server's side panel and
+  Nodo reads its containers with **your own `ssh`** as the device's *SSH user*, to the same host
+  the SSH tab uses (MagicDNS name or Tailscale address, else the LAN address): `BatchMode=yes`
+  (never a password prompt), a connect timeout, no credentials kept by Nodo, run with an argument
+  list (no local shell). Only read-only commands run there: `docker ps -a`, `docker stats
+  --no-stream` and, on a Swarm manager (Dokploy uses Swarm), `docker service ls`. Containers are
+  small nodes around their server (a *Containers* hub per server, its own layer, so the map stays
+  clean), in the list and in search (name, image, Compose project, Swarm service). A container
+  is the same one across refreshes and redeploys (server + name; a Swarm task by service and
+  slot). The side panel shows state, health, restarts seen, image, ports, Traefik hosts, when it
+  started, CPU and memory, and **View logs** opens a terminal tab with
+  `ssh -t user@host docker logs -f --tail 200 <name>`; there is no restart / stop / remove.
+  Published ports and Traefik `Host(…)` rules become **suggested checks** in the Status view
+  (TCP / HTTP(S), added only when you click *Add*, or dismissed); a container **restarting or
+  unhealthy for N minutes** (the device-alert setting, 5 by default) or **restarting 3 times
+  within an hour** is an incident there, with a notification. It refreshes with the map; the
+  Sources section says "Containers on kvm8: 12 · updated 10:42" or what failed, e.g. permission
+  denied on the Docker socket with the `sudo usermod -aG docker <user>` fix.
 - **Inventory**: name, type (router, switch, access point, server, NAS, camera, printer, TV,
-  speaker, phone, tablet, laptop, desktop, IoT, VM / instance, VPN), owner, location, tags, notes,
+  speaker, phone, tablet, laptop, desktop, IoT, VM / instance, VPN, container), owner, location, tags, notes,
   links (the web UI), custom fields, several IPs and MACs per device. **Saved** devices stay on the
   map (greyed) while offline. A device is **one device across IP changes**: it is recognised by
   MAC, Tailscale node, AWS instance id, WireGuard key or mDNS name before its IP, and an address
@@ -152,7 +170,8 @@ the panel says so under the input.
 
 Everything stays on your computer, in the map file you chose. Discovery reads this computer's own
 tables and listens to the LAN; the active scan runs only when you click it. Tailscale, AWS and
-WireGuard are read through their own CLIs. The only request Nodo makes on its own is reading the
+WireGuard are read through their own CLIs; containers through your own `ssh`, only on servers you
+turned Containers on for, with read-only `docker` commands. The only request Nodo makes on its own is reading the
 project's GitHub star count (`api.github.com/repos/otherwisetech/nodo-rs`, no login, nothing about
 you or your networks) at most once a day; turn it off in the globe menu or in Settings. On macOS
 the first discovery asks for *Local Network* access. File sharing only listens when you turn
@@ -172,6 +191,8 @@ nodo scan --passive                   # neighbour table + mDNS + SSDP, printed (
 nodo scan --passive --tailscale --save    # …and merge the result into the map
 nodo scan --aws my-sso-profile --region us-east-1 --json
 nodo export mermaid --layout subnet   # or svg, pdf, csv, json; -o FILE
+nodo containers kvm8 --json           # a server's Docker containers over your ssh (read-only)
+nodo containers --save                # every server with Containers on, merged into the map
 nodo services add https https://example.com --name "Website" --keyword "Example Domain"
 nodo services list --json             # uptime 24 h / 7 d / 30 d and incidents
 nodo services check                   # run every check now; exit code 1 if one fails

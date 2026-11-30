@@ -7,7 +7,7 @@ use std::net::IpAddr;
 
 /// Kinds compared for conflicts: a device and an observation that both carry one of these but
 /// share no value are different machines, whatever their IPs say.
-const EXCLUSIVE: [IdentKind; 5] = [IdentKind::Mac, IdentKind::TailscaleNode, IdentKind::AwsInstance, IdentKind::WgPeer, IdentKind::Mdns];
+const EXCLUSIVE: [IdentKind; 6] = [IdentKind::Mac, IdentKind::TailscaleNode, IdentKind::AwsInstance, IdentKind::WgPeer, IdentKind::Mdns, IdentKind::Container];
 
 fn conflicts(d: &Device, idents: &[Ident]) -> bool {
     EXCLUSIVE.iter().any(|k| {
@@ -96,6 +96,7 @@ pub(crate) fn generic_host(h: &str) -> bool {
 fn name_rank(src: Source) -> u8 {
     match src {
         Source::Manual | Source::Import => 9,
+        Source::Containers => 8,
         Source::Aws => 7,
         Source::Tailscale => 6,
         Source::Mdns => 5,
@@ -212,8 +213,8 @@ fn ingest_one(map: &mut MapData, o: &Observation, now: i64, me: Option<usize>, r
     };
     let found = find_as(&map.devices, o, me);
     // an address-less record only adds to a device we already know (this computer is always
-    // on its own map)
-    if found.is_none() && o.ips.is_empty() && !matches!(src, Source::Manual | Source::Import) && !is_this_computer(o) {
+    // on its own map; a container never has an address of its own)
+    if found.is_none() && o.ips.is_empty() && !matches!(src, Source::Manual | Source::Import | Source::Containers) && !is_this_computer(o) {
         return None;
     }
     let idx = match found {
@@ -336,7 +337,7 @@ fn ingest_one(map: &mut MapData, o: &Observation, now: i64, me: Option<usize>, r
     if !d.kind_manual {
         let g = crate::discover::classify::guess(d, gw);
         d.kind = match (o.kind, g) {
-            (Some(DeviceKind::Vpn), _) => DeviceKind::Vpn,
+            (Some(k @ (DeviceKind::Vpn | DeviceKind::Container)), _) => k,
             (_, k) if k != DeviceKind::Unknown => k,
             (Some(k), _) => k,
             _ => d.kind,

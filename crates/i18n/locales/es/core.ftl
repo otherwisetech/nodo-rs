@@ -62,3 +62,22 @@ core.file.no_folder = La carpeta {path} no existe.
 core.file.locked = El mapa está abierto en Nodo en {host}. Ciérralo allí primero (o usa --force).
 core.file.io = No se pudo escribir el archivo del mapa: {detail}
 core.file.cloud_other = una carpeta sincronizada en la nube
+
+# Containers (Docker over SSH)
+core.layer.containers = Contenedores
+core.net.containers = Contenedores · {host}
+core.containers.no_ssh = No se encontró ssh. Instala OpenSSH para leer los contenedores.
+core.containers.no_address = Este servidor no tiene una dirección a la que conectarse.
+core.containers.bad_target = “{value}” no sirve como usuario o servidor SSH.
+core.containers.timeout = El servidor no respondió en {secs} s.
+core.containers.auth = SSH necesita una llave que este servidor acepte: Nodo nunca pide contraseñas. Comprueba que `ssh` a él funcione desde una terminal sin contraseña (una llave SSH o tu agente).
+core.containers.host_key = SSH aún no conoce la llave de este servidor (o cambió). Conéctate una vez por SSH desde una terminal y acéptala; luego actualiza.
+core.containers.unreachable = No se pudo llegar al servidor: {detail}
+core.containers.no_docker = Docker no está instalado en este servidor (o no está en el PATH del usuario SSH).
+core.containers.permission = El usuario SSH no puede usar Docker (permiso denegado en el socket de Docker). Agrégalo al grupo docker en el servidor: {command} — luego cierra sesión y vuelve a entrar.
+core.containers.daemon_down = Docker no está corriendo en este servidor.
+core.containers.ssh_failed = SSH falló: {detail}
+core.containers.docker_failed = docker ps falló: {detail}
+core.containers.inc_restarting = Reiniciándose desde hace {minutes} min
+core.containers.inc_unhealthy = No saludable desde hace {minutes} min
+core.containers.inc_loop = Se reinició {n} veces en una hora

@@ -62,3 +62,22 @@ core.file.no_folder = The folder {path} does not exist.
 core.file.locked = The map is open in Nodo on {host}. Close it there first (or pass --force).
 core.file.io = Could not write the map file: {detail}
 core.file.cloud_other = a cloud-synced folder
+
+# Containers (Docker over SSH)
+core.layer.containers = Containers
+core.net.containers = Containers · {host}
+core.containers.no_ssh = ssh not found. Install OpenSSH to read containers.
+core.containers.no_address = This server has no address to connect to.
+core.containers.bad_target = “{value}” can’t be used as an SSH user or host.
+core.containers.timeout = The server did not answer within {secs} s.
+core.containers.auth = SSH needs a key this server accepts: Nodo never asks for passwords. Check that `ssh` to it works from a terminal without a password (an SSH key or your agent).
+core.containers.host_key = SSH doesn’t know this server’s key yet (or it changed). Connect once from a terminal with SSH and accept it, then refresh.
+core.containers.unreachable = Can’t reach the server: {detail}
+core.containers.no_docker = Docker is not installed on this server (or not on the SSH user’s PATH).
+core.containers.permission = The SSH user can’t use Docker (permission denied on the Docker socket). Add it to the docker group on the server: {command} — then log out and back in.
+core.containers.daemon_down = Docker is not running on this server.
+core.containers.ssh_failed = SSH failed: {detail}
+core.containers.docker_failed = docker ps failed: {detail}
+core.containers.inc_restarting = Restarting for {minutes} min
+core.containers.inc_unhealthy = Unhealthy for {minutes} min
+core.containers.inc_loop = Restarted {n} times within an hour

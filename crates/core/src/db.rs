@@ -62,6 +62,17 @@ pub const MIGRATIONS: &[&str] = &[
     "CREATE TABLE shared_links (
        kind TEXT NOT NULL, local TEXT NOT NULL, shared_id TEXT NOT NULL, card TEXT NOT NULL DEFAULT '',
        PRIMARY KEY (kind, local));",
+    // 5: incidents of a device too (a container restarting or unhealthy), not only of a service:
+    // the table is rebuilt because `service` loses its NOT NULL
+    "CREATE TABLE incidents_v5 (
+       id INTEGER PRIMARY KEY, service INTEGER REFERENCES services(id) ON DELETE CASCADE,
+       device INTEGER REFERENCES devices(id) ON DELETE CASCADE,
+       start INTEGER NOT NULL, end INTEGER, cause TEXT NOT NULL DEFAULT '');
+     INSERT INTO incidents_v5 (id, service, start, end, cause) SELECT id, service, start, end, cause FROM service_incidents;
+     DROP TABLE service_incidents;
+     ALTER TABLE incidents_v5 RENAME TO service_incidents;
+     CREATE INDEX service_incidents_service ON service_incidents(service, start);
+     CREATE INDEX service_incidents_device ON service_incidents(device, start);",
 ];
 
 /// A device or site of this map linked to a card of the shared registry.
@@ -73,11 +84,13 @@ pub struct SharedLink {
     pub card: String,
 }
 
-/// One outage of a service: from `start` until `end` (None while still down).
+/// One outage of a service, or a problem of a device (a container restarting or unhealthy):
+/// from `start` until `end` (None while still going on).
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Incident {
     pub id: i64,
-    pub service: crate::services::ServiceId,
+    pub service: Option<crate::services::ServiceId>,
+    pub device: Option<DeviceId>,
     pub start: i64,
     pub end: Option<i64>,
     pub cause: String,
@@ -594,11 +607,32 @@ impl Store {
         Ok(())
     }
 
-    /// Newest first; all services with `None`.
+    /// Newest first; every service's and device's with `None`.
     pub fn incidents(&self, service: Option<i64>, limit: usize) -> Result<Vec<Incident>> {
-        let mut st = self.conn.prepare("SELECT id, service, start, end, cause FROM service_incidents WHERE (?1 IS NULL OR service = ?1) ORDER BY start DESC, id DESC LIMIT ?2")?;
-        let rows = st.query_map(params![service, limit as i64], |r| Ok(Incident { id: r.get(0)?, service: r.get(1)?, start: r.get(2)?, end: r.get(3)?, cause: r.get(4)? }))?;
+        let mut st = self.conn.prepare("SELECT id, service, device, start, end, cause FROM service_incidents WHERE (?1 IS NULL OR service = ?1) ORDER BY start DESC, id DESC LIMIT ?2")?;
+        let rows = st.query_map(params![service, limit as i64], incident_row)?;
         rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    /// A device's incident (a container restarting or unhealthy), opened once.
+    pub fn open_device_incident(&mut self, device: DeviceId, start: i64, cause: &str) -> Result<i64> {
+        if let Some(i) = self.open_incident_of(device)? {
+            return Ok(i.id);
+        }
+        self.ready()?;
+        self.conn.execute("INSERT INTO service_incidents (device, start, cause) VALUES (?1, ?2, ?3)", params![device, start, cause])?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn close_device_incident(&mut self, device: DeviceId, end: i64) -> Result<()> {
+        self.ready()?;
+        self.conn.execute("UPDATE service_incidents SET end = ?2 WHERE device = ?1 AND service IS NULL AND end IS NULL", params![device, end])?;
+        Ok(())
+    }
+
+    /// The device's incident still going on, if any.
+    pub fn open_incident_of(&self, device: DeviceId) -> Result<Option<Incident>> {
+        Ok(self.conn.query_row("SELECT id, service, device, start, end, cause FROM service_incidents WHERE device = ?1 AND service IS NULL AND end IS NULL ORDER BY start DESC LIMIT 1", params![device], incident_row).optional()?)
     }
 
     pub fn shared_links(&self) -> Result<Vec<SharedLink>> {
@@ -631,6 +665,10 @@ impl Store {
         let rows = st.query_map(params![device, since], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)? == "up")))?;
         rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Into::into)
     }
+}
+
+fn incident_row(r: &rusqlite::Row) -> rusqlite::Result<Incident> {
+    Ok(Incident { id: r.get(0)?, service: r.get(1)?, device: r.get(2)?, start: r.get(3)?, end: r.get(4)?, cause: r.get(5)? })
 }
 
 pub(crate) fn journal(p: &Path) -> PathBuf {
@@ -808,6 +846,30 @@ mod tests {
         assert_eq!(s.shared_links().unwrap().iter().map(|l| (l.kind.as_str(), l.local.as_str(), l.shared_id.as_str())).collect::<Vec<_>>(), vec![("device", "7", "b"), ("site", "Office", "b")]);
         s.delete_shared_link("site", "Office").unwrap();
         assert_eq!(s.shared_links().unwrap().len(), 1);
+        // version 5 keeps the incidents a version-4 file had
+        let p5 = dir.path().join("v4.nodo");
+        {
+            let c = Connection::open(&p5).unwrap();
+            c.pragma_update(None, "application_id", APPLICATION_ID).unwrap();
+            for m in &MIGRATIONS[..4] {
+                c.execute_batch(m).unwrap();
+            }
+            c.pragma_update(None, "user_version", 4).unwrap();
+            c.execute("INSERT INTO services (id, name, spec) VALUES (3, 'API', '{}')", []).unwrap();
+            c.execute("INSERT INTO service_incidents (service, start, end, cause) VALUES (3, 10, 70, 'timeout')", []).unwrap();
+        }
+        let old = Store::open(&p5).unwrap().incidents(None, 10).unwrap();
+        assert_eq!(old, vec![Incident { id: 1, service: Some(3), device: None, start: 10, end: Some(70), cause: "timeout".into() }]);
+        // version 5: a device's own incidents (containers), next to the services'
+        s.conn.execute("INSERT INTO devices (id, name) VALUES (8, 'web-1')", []).unwrap();
+        let a = s.open_device_incident(8, 200, "unhealthy").unwrap();
+        assert_eq!(s.open_device_incident(8, 260, "unhealthy").unwrap(), a, "one open incident per device");
+        assert_eq!(s.open_incident_of(8).unwrap().map(|i| (i.device, i.service, i.start)), Some((Some(8), None, 200)));
+        s.close_device_incident(8, 300).unwrap();
+        assert!(s.open_incident_of(8).unwrap().is_none());
+        assert_eq!(s.incidents(None, 10).unwrap()[0].end, Some(300));
+        s.delete_device(8).unwrap();
+        assert!(s.incidents(None, 10).unwrap().is_empty(), "gone with the device");
         drop(s);
         // creating over an existing file starts empty
         let s = Store::create(&p).unwrap();

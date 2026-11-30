@@ -27,14 +27,14 @@ fn devices_and_sites_published_once() {
     let dir = tempfile::tempdir().unwrap();
     let mut reg = Registry::open(&dir.path().join("entities.db")).unwrap();
     let mut s = Store::create(&dir.path().join("m.nodo")).unwrap();
-    let mut data = nodo_core::db::MapData { devices: vec![dev(1, "NAS", "aa:bb:cc:00:00:01"), dev(2, "Printer", "aa:bb:cc:00:00:02"), Device { id: 3, name: "guest phone".into(), ..Default::default() }], ..Default::default() };
+    let mut data = nodo_core::db::MapData { devices: vec![dev(1, "NAS", "aa:bb:cc:00:00:01"), dev(2, "Printer", "aa:bb:cc:00:00:02"), Device { id: 3, name: "guest phone".into(), ..Default::default() }, Device { id: 4, name: "shop-web-1".into(), saved: true, facts: vec![("container_host".into(), "1".into())], ..Default::default() }], ..Default::default() };
     data.devices[0].owner = "otherwise s.a.s.".into();
     // the owner is a company another app shared
     let mut co = Card::new(Kind::Company, "Otherwise S.A.S.").with_ref("vigia", "entity-1@x");
     co.company = Some(Company::default());
     let co = reg.upsert("vigia", co).unwrap().id;
     let r = sync::sync(&mut s, &data, &mut reg).unwrap();
-    assert_eq!(r.pushed, 3, "two saved devices and one site; never the unsaved one");
+    assert_eq!(r.pushed, 3, "two saved devices and one site; never the unsaved one, nor a container");
     assert_eq!(reg.counts().unwrap().get(&Kind::Device), Some(&2));
     assert_eq!(reg.counts().unwrap().get(&Kind::Site), Some(&1));
     let nas = reg.by_key("mac:aa:bb:cc:00:00:01").unwrap().unwrap();
