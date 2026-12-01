@@ -9,8 +9,10 @@ crates/core   nodo-core (lib `nodo_core`), no UI:
               model.rs (networks, devices, identities, observations), db.rs (SQLite map file:
               migrations, integrity check, application id), doc.rs (an open map: apply discovery,
               edits, merge / split, import), identity.rs (observation → device, merge, split),
-              discover/ (arp, netinfo, mdns, ssdp, scan, tailscale, aws, wireguard, classify:
-              each a pure parser tested on fixtures plus a thin runner), probe.rs (ping / TCP),
+              discover/ (arp, netinfo, mdns, ssdp, scan, tailscale, aws, wireguard, containers,
+              classify: each a pure parser tested on fixtures plus a thin runner), containers.rs
+              (a server's Docker containers on the map: observations, server + name identity,
+              incident rule, suggested checks), probe.rs (ping / TCP),
               monitor.rs (pure state machine + Engine thread), graph.rs + layout.rs (tree and
               positions: radial, by subnet, by network), export.rs (CSV / JSON / Mermaid, CSV
               import), render.rs (scene → SVG / PDF), mac.rs (+ data/oui.tsv.gz), tools.rs
@@ -27,16 +29,17 @@ crates/core   nodo-core (lib `nodo_core`), no UI:
               events, live or from the file), sync.rs (devices / sites → shared registry),
               background.rs (Otherwise Helper's monitor job)
 crates/i18n   nodo-i18n: embedded translation catalogs, t!/tn!/tv! macros, i18n guard tests
-crates/cli    `nodo`: list / show / scan / export / maps / map move / today / sync / mcp (mcp.rs: stdio MCP
+crates/cli    `nodo`: list / show / scan / containers / export / maps / map move / today / sync / mcp (mcp.rs: stdio MCP
               server, read-only unless --allow-writes or --propose), on the same core
 crates/app    `nodo-app` (GPUI + gpui-component). app.rs: window, files, top bar, footer, About;
               map_view.rs: toolbar, graph canvas (rama's worktree-map approach), list;
-              panel.rs: side panel, quick actions, edit form; discovery.rs: background
-              discovery, monitor engine polling, alerts, notifications; dialogs.rs; export_ui.rs;
+              panel.rs: side panel, quick actions, edit form, a server's Containers switch and a
+              container's details; discovery.rs: background discovery (Containers too), monitor
+              engine polling, alerts, notifications; dialogs.rs; export_ui.rs;
               terminal/: embedded terminal (from plate: alacritty_terminal model, GPUI view, keys,
               colours; state.rs = pure dock / tab state; panel.rs = dock UI + SSH / ping tabs);
               launch.rs: external terminals (from rama); star.rs: GitHub star (from rama);
-              services_ui.rs: Status view, service dialog, badges; share_ui.rs: file sharing;
+              services_ui.rs: Status view, service dialog, badges, suggested checks; share_ui.rs: file sharing;
               otherwise.rs: link pump, Today feed of all windows, registry sync, Vigía links
               mapfile_ui.rs: Save As / Move / Rename / Show in Finder, recent maps' menu,
               lock heartbeat and the open-elsewhere / conflict-copy notices
@@ -53,6 +56,15 @@ crates/app    `nodo-app` (GPUI + gpui-component). app.rs: window, files, top bar
 - **Nothing leaves the computer** except the optional once-a-day star count. AWS goes through the
   user's `aws` CLI (never the SDK, never credentials in Nodo); Tailscale and WireGuard through
   their CLIs. SSDP descriptions are fetched from private addresses only.
+- **Containers are opt-in per server and read-only.** `discover/containers.rs` runs the user's
+  `ssh` (`BatchMode=yes`, `ConnectTimeout`, argument list, user / host checked by
+  `remote::ssh_argv`) with the constant `REMOTE` script: `docker ps -a`, `docker stats
+  --no-stream`, `docker service ls`, nothing else. Never add a command that changes a server
+  (restart, stop, rm, exec); *View logs* is `docker logs -f` in a terminal tab, the container
+  name checked by `valid_name` since it reaches the remote shell. Containers have no address:
+  they are placed by the `container_host` fact, known by `IdentKind::Container`
+  (`<server id>/<name>`), and their incidents are device rows of `service_incidents`
+  (migration 5). Tests use fixtures, never a real server.
 - **File sharing is opt-in and peer-to-peer.** `core/share/` (crypto.rs: handshake + pinned
   Ed25519 keys + SAS pairing code, all from `ring`; transfer.rs: offer / accept-with-offset /
   chunks / SHA-256; mod.rs: receiver, mDNS `_nodo._tcp`, zip, unique names, quarantine) and
@@ -88,7 +100,7 @@ crates/app    `nodo-app` (GPUI + gpui-component). app.rs: window, files, top bar
   `i18n::t!` / `tn!` and add the key to **every** `crates/i18n/locales/<lang>/` catalog in the same
   change. Untranslatable literals end their line with `// i18n-ok`.
 - Every core change ships with a test on synthetic data: parsers on fixtures (arp per OS, Tailscale
-  JSON, AWS JSON, wg dump, SSDP / mDNS records), OUI lookup, identity merge, layout determinism and
+  JSON, AWS JSON, wg dump, SSDP / mDNS records, `docker ps` / `stats` / `service ls` JSON lines), OUI lookup, identity merge, layout determinism and
   overlaps, monitor state machine, migrations. **No real network in tests** (use the `Prober`
   trait's fakes). Tests must pass on macOS, Linux and Windows: no assumptions about installed
   tools, paths or locale.

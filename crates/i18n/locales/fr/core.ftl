@@ -62,3 +62,22 @@ core.file.no_folder = Le dossier {path} n’existe pas.
 core.file.locked = La carte est ouverte dans Nodo sur {host}. Fermez-la d’abord là-bas (ou utilisez --force).
 core.file.io = Impossible d’écrire le fichier de la carte : {detail}
 core.file.cloud_other = un dossier synchronisé dans le cloud
+
+# Containers (Docker over SSH)
+core.layer.containers = Conteneurs
+core.net.containers = Conteneurs · {host}
+core.containers.no_ssh = ssh introuvable. Installez OpenSSH pour lire les conteneurs.
+core.containers.no_address = Ce serveur n’a pas d’adresse à laquelle se connecter.
+core.containers.bad_target = « {value} » ne peut pas servir d’utilisateur ou d’hôte SSH.
+core.containers.timeout = Le serveur n’a pas répondu en {secs} s.
+core.containers.auth = SSH a besoin d’une clé acceptée par ce serveur : Nodo ne demande jamais de mot de passe. Vérifiez que `ssh` vers lui fonctionne dans un terminal sans mot de passe (une clé SSH ou votre agent).
+core.containers.host_key = SSH ne connaît pas encore la clé de ce serveur (ou elle a changé). Connectez-vous une fois en SSH depuis un terminal et acceptez-la, puis actualisez.
+core.containers.unreachable = Serveur injoignable : {detail}
+core.containers.no_docker = Docker n’est pas installé sur ce serveur (ou pas dans le PATH de l’utilisateur SSH).
+core.containers.permission = L’utilisateur SSH ne peut pas utiliser Docker (permission refusée sur le socket Docker). Ajoutez-le au groupe docker sur le serveur : {command} — puis déconnectez-vous et reconnectez-vous.
+core.containers.daemon_down = Docker ne tourne pas sur ce serveur.
+core.containers.ssh_failed = Échec de SSH : {detail}
+core.containers.docker_failed = Échec de docker ps : {detail}
+core.containers.inc_restarting = Redémarre depuis {minutes} min
+core.containers.inc_unhealthy = En mauvaise santé depuis {minutes} min
+core.containers.inc_loop = A redémarré {n} fois en une heure

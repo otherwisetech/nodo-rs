@@ -46,6 +46,7 @@ pub fn kind_label(k: nodo_core::model::DeviceKind) -> String {
         K::Iot => i18n::t!("app.kind.iot"),
         K::Vm => i18n::t!("app.kind.vm"),
         K::Vpn => i18n::t!("app.kind.vpn"),
+        K::Container => i18n::t!("app.kind.container"),
     }
 }
 
@@ -482,6 +483,7 @@ impl NodoApp {
             Layer::Aws => "aws",
             Layer::WireGuard => "wireguard",
             Layer::Internet => "internet",
+            Layer::Containers => "containers",
         };
         div()
             .id(("hub", i))
@@ -521,12 +523,18 @@ impl NodoApp {
         let is_me = self.this_computer() == Some(id);
         let session = self.has_session(id, cx);
         let svc = self.device_services_health(id);
+        // containers: a smaller circle, red when restarting or unhealthy, state under the name
+        let container = d.container_host().is_some();
+        let circle_d = if container { CIRCLE * 0.72 } else { CIRCLE };
+        let trouble = container && crate::panel::container_trouble(d);
+        let ring = if trouble { t.danger } else { ring };
+        let sub = if container { crate::panel::container_line(d) } else { d.primary_ip().map(|i| i.to_string()).unwrap_or_default() };
         // "you are here": an accent halo around the circle, a pin, a badge under the name; the
         // badge keeps a legible minimum size when zoomed far out
         let halo = 9.;
         let circle = div()
             .relative()
-            .size(z(CIRCLE))
+            .size(z(circle_d))
             .rounded_full()
             .flex()
             .items_center()
@@ -537,17 +545,17 @@ impl NodoApp {
             .shadow_md()
             .when(is_me, |c| c.child(div().absolute().top(z(-halo)).left(z(-halo)).size(z(CIRCLE + 2. * halo)).rounded_full().border(z(2.)).border_color(t.accent.opacity(0.45)).bg(t.accent.opacity(if t.dark { 0.16 } else { 0.10 }))))
             .when(is_me, |c| c.child(div().absolute().top(z(-6.)).left(z(-6.)).size(z(18.)).rounded_full().flex().items_center().justify_center().bg(t.accent).border(z(1.5)).border_color(t.surface).child(ui::kind_svg("pin", 11. * zoom, t.on_fill()))))
-            .child(ui::kind_svg(d.kind.id(), 22. * zoom, if online { t.ink } else { t.ink_muted }))
+            .child(ui::kind_svg(d.kind.id(), if container { 16. } else { 22. } * zoom, if online { t.ink } else { t.ink_muted }))
             .child(div().absolute().top(z(-1.)).right(z(-1.)).size(z(12.)).rounded_full().border(z(2.)).border_color(t.surface).bg(crate::map_view::status_color(t, st)))
             .when(d.saved, |c| c.child(div().absolute().bottom(z(-2.)).right(z(-4.)).child(icon(IconName::Star, 11. * zoom, t.tag))))
-            .when_some(svc, |c, h| c.child(div().absolute().left(z(-5.)).top(z(CIRCLE / 2. - 6.)).size(z(12.)).rounded(z(3.)).border(z(1.5)).border_color(t.surface).bg(crate::services_ui::health_color(t, Some(h)))))
+            .when_some(svc, |c, h| c.child(div().absolute().left(z(-5.)).top(z(circle_d / 2. - 6.)).size(z(12.)).rounded(z(3.)).border(z(1.5)).border_color(t.surface).bg(crate::services_ui::health_color(t, Some(h)))))
             .when(session, |c| c.child(div().absolute().bottom(z(-3.)).left(z(-4.)).size(z(16.)).rounded(z(4.)).flex().items_center().justify_center().bg(t.ink).border(z(1.5)).border_color(t.surface).child(icon(IconName::SquareTerminal, 10. * zoom, t.on_fill()))));
         let menu = self.device_menu(d, cx);
         div()
             .id(("dev", i))
             .absolute()
             .left(z(x - NODE_W / 2.) + px(pan.0))
-            .top(z(y - CIRCLE / 2.) + px(pan.1))
+            .top(z(y - circle_d / 2.) + px(pan.1))
             .w(z(NODE_W))
             .flex()
             .flex_col()
@@ -559,7 +567,7 @@ impl NodoApp {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(circle)
             .child(div().max_w(z(NODE_W)).truncate().px(z(4.)).rounded(z(4.)).bg(t.canvas.opacity(0.85)).text_size(z(12.)).font_weight(if is_me { FontWeight::BOLD } else { FontWeight::MEDIUM }).child(d.name.clone()))
-            .when(zoom >= 0.45, |n| n.child(div().px(z(4.)).rounded(z(4.)).bg(t.canvas.opacity(0.85)).text_size(z(10.5)).font_family(MONO).text_color(t.ink_muted).child(d.primary_ip().map(|i| i.to_string()).unwrap_or_default())))
+            .when(zoom >= 0.45, |n| n.child(div().max_w(z(NODE_W)).truncate().px(z(4.)).rounded(z(4.)).bg(t.canvas.opacity(0.85)).text_size(z(10.5)).font_family(MONO).text_color(if trouble { t.danger } else { t.ink_muted }).child(sub)))
             .when(is_me, |n| {
                 let s = |v: f32| px((v * zoom).max(v * 0.7));
                 n.child(div().flex().items_center().gap(s(3.)).px(s(6.)).py(s(1.)).rounded(s(8.)).bg(t.accent).text_color(t.on_fill()).text_size(s(10.)).font_weight(FontWeight::SEMIBOLD).child(ui::kind_svg("pin", 10. * zoom.max(0.7), t.on_fill())).child(me_badge()))
@@ -589,7 +597,14 @@ impl NodoApp {
         let Some(doc) = self.doc.as_ref() else { return div().into_any_element() };
         let q = self.query(cx);
         let now = nodo_core::time::now();
-        let mut rows: Vec<&Device> = doc.data.devices.iter().filter(|d| q.is_empty() || d.haystack().contains(&q)).filter(|d| d.layers().iter().any(|l| self.view.layers.contains(l)) || d.addrs.is_empty()).collect();
+        let mut rows: Vec<&Device> = doc
+            .data
+            .devices
+            .iter()
+            .filter(|d| q.is_empty() || d.haystack().contains(&q))
+            .filter(|d| d.layers().iter().any(|l| self.view.layers.contains(l)) || (d.addrs.is_empty() && d.container_host().is_none()))
+            .filter(|d| d.saved || !nodo_core::containers::removed(d))
+            .collect();
         let st = |d: &Device| crate::discovery::status_of(d, &self.mon.states, now);
         let rank = |s: Status| match s {
             Status::Down => 0,
@@ -678,7 +693,7 @@ impl NodoApp {
                     .child(div().w(px(110.)).flex_none().truncate().text_size(px(12.)).child(kind_label(d.kind)))
                     .child(div().w(px(130.)).flex_none().truncate().font_family(MONO).text_size(px(12.)).child(d.primary_ip().map(|i| i.to_string()).unwrap_or_default()))
                     .child(div().w(px(140.)).flex_none().truncate().font_family(MONO).text_size(px(11.)).text_color(t.ink_muted).child(d.macs().next().unwrap_or_default().to_string()))
-                    .child(div().w(px(150.)).flex_none().truncate().text_size(px(12.)).text_color(t.ink_muted).child(d.vendor.as_deref().map(nodo_core::mac::short_vendor).unwrap_or_default()))
+                    .child(div().w(px(150.)).flex_none().truncate().text_size(px(12.)).text_color(t.ink_muted).child(d.fact("image").map(str::to_string).or_else(|| d.vendor.as_deref().map(nodo_core::mac::short_vendor)).unwrap_or_default()))
                     .child(div().w(px(150.)).flex_none().flex().gap(px(3.)).overflow_hidden().children(layers.into_iter().map(|l| ui::chip(layer_label(l), t.layer(l), 10.5))))
                     .child(div().w(px(110.)).flex_none().text_size(px(12.)).text_color(t.ink_muted).child(if d.last_seen > 0 { crate::util::ago(d.last_seen, now) } else { String::new() }))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {

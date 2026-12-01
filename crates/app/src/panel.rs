@@ -11,6 +11,7 @@ use gpui::*;
 use gpui_component::button::Button;
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{IconName, Sizable as _};
 use nodo_core::model::{Device, DeviceId, DeviceKind, EventKind, IdentKind, Layer, Link, Source};
 use nodo_core::tools::Tool;
@@ -90,6 +91,42 @@ fn fact_label(k: &str) -> Option<String> {
         "rx_bytes" | "tx_bytes" | "name_rank" => return None,
         _ => return None,
     })
+}
+
+/// Docker's state words in the user's language.
+pub fn state_label(s: &str) -> String {
+    match s {
+        "running" => i18n::t!("app.ctr.st_running"),
+        "restarting" => i18n::t!("app.ctr.st_restarting"),
+        "paused" => i18n::t!("app.ctr.st_paused"),
+        "exited" => i18n::t!("app.ctr.st_exited"),
+        "created" => i18n::t!("app.ctr.st_created"),
+        "dead" => i18n::t!("app.ctr.st_dead"),
+        "removing" | "removed" => i18n::t!("app.ctr.st_removed"),
+        _ => i18n::t!("app.ctr.st_unknown"),
+    }
+}
+
+pub fn health_label(h: &str) -> String {
+    match h {
+        "healthy" => i18n::t!("app.ctr.h_healthy"),
+        "unhealthy" => i18n::t!("app.ctr.h_unhealthy"),
+        _ => i18n::t!("app.ctr.h_starting"),
+    }
+}
+
+/// Restarting or unhealthy: drawn red.
+pub fn container_trouble(d: &Device) -> bool {
+    d.fact("state") == Some("restarting") || (d.fact("state") == Some("running") && d.fact("health") == Some("unhealthy"))
+}
+
+/// The short line under a container on the graph: its health when it has a problem or is
+/// starting, else its state.
+pub fn container_line(d: &Device) -> String {
+    match (d.fact("state").unwrap_or_default(), d.fact("health").unwrap_or_default()) {
+        ("running", h @ ("unhealthy" | "starting")) => health_label(h),
+        (s, _) => state_label(s),
+    }
 }
 
 /// A CLI source's name, as its layer is called.
@@ -302,8 +339,9 @@ impl NodoApp {
                 let text = match a.kind {
                     AlertKind::Down { minutes } => i18n::t!("app.alert.down_body", name = a.name.clone(), minutes = minutes),
                     AlertKind::New => i18n::t!("app.alert.new_body", name = a.name.clone()),
+                    AlertKind::Container { ref cause } => i18n::t!("app.alert.container_short", name = a.name.clone(), cause = cause.clone()),
                 };
-                let color = if matches!(a.kind, AlertKind::Down { .. }) { t.danger } else { t.tag };
+                let color = if matches!(a.kind, AlertKind::Down { .. } | AlertKind::Container { .. }) { t.danger } else { t.tag };
                 let hover = t.canvas;
                 s = s.child(div().id(("alert", k)).flex().flex_col().gap(px(1.)).p(px(6.)).rounded(px(6.)).cursor_pointer().hover(move |x| x.bg(hover)).child(div().flex().items_start().gap(px(6.)).text_size(px(13.)).child(div().flex_none().pt(px(2.)).child(icon(IconName::Bell, 12., color))).child(div().flex_1().min_w_0().line_height(px(17.)).child(text))).child(div().text_size(px(11.)).text_color(t.ink_muted).child(crate::util::ago(a.at, now))).on_click(cx.listener(move |this, _, _, cx| {
                     this.select_device(id, cx);
@@ -317,7 +355,7 @@ impl NodoApp {
         }
         let ran: Vec<Source> = self.disc.runs.iter().map(|(s, _)| *s).collect();
         let others: Vec<&(Source, String)> = self.disc.notes.iter().filter(|(s, _)| !ran.contains(s)).collect();
-        if !self.disc.runs.is_empty() || !others.is_empty() {
+        if !self.disc.runs.is_empty() || !others.is_empty() || !self.disc.container_runs.is_empty() {
             s = s.child(div().pt(px(6.)).child(ui::section_title(t, i18n::t!("app.summary.notes"))));
             for (src, run) in &self.disc.runs {
                 let name = source_label(*src);
@@ -328,6 +366,17 @@ impl NodoApp {
                     Some(line) => row.child(div().flex().items_center().gap(px(6.)).child(div().size(px(7.)).rounded_full().bg(if bad { t.tag } else { t.up })).child(line)),
                     None => row.child(div().font_weight(FontWeight::SEMIBOLD).child(i18n::t!("app.source.failed", source = name.clone(), time = crate::util::clock(run.at, now)))),
                 };
+                if let Some(e) = &run.error {
+                    row = row.child(div().text_color(t.ink_muted).child(e.clone()));
+                }
+                s = s.child(row);
+            }
+            for (server, run) in &self.disc.container_runs {
+                let name = doc.data.device(*server).map(|d| d.name.clone()).unwrap_or_default();
+                let bad = run.error.is_some();
+                let line = if bad { i18n::t!("app.source.containers_failed", server = name, time = crate::util::clock(run.at, now)) } else { i18n::tn!("app.source.containers_ok", run.devices, server = name, time = crate::util::clock(run.at, now)) };
+                let mut row = div().flex().flex_col().gap(px(2.)).p(px(8.)).rounded(px(6.)).bg(if bad { t.tag.opacity(0.10) } else { t.up.opacity(0.08) }).text_size(px(12.)).line_height(px(17.));
+                row = row.child(div().flex().items_center().gap(px(6.)).when(bad, |r| r.font_weight(FontWeight::SEMIBOLD)).child(div().size(px(7.)).rounded_full().bg(if bad { t.tag } else { t.up })).child(line));
                 if let Some(e) = &run.error {
                     row = row.child(div().text_color(t.ink_muted).child(e.clone()));
                 }
@@ -345,7 +394,11 @@ impl NodoApp {
         let Some(doc) = &self.doc else { return s };
         let Some(n) = doc.data.network(id) else { return s };
         let kv = |k: String, v: String| div().flex().flex_col().gap(px(2.)).child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink_muted).child(k)).child(div().text_size(px(13.)).line_height(px(17.)).child(v));
-        let devices = doc.data.devices.iter().filter(|d| d.addrs.iter().any(|a| a.network == Some(id))).count();
+        let server = n.fact("host_device").and_then(|v| v.parse().ok()).and_then(|h| doc.data.device(h));
+        let devices = match server {
+            Some(srv) => nodo_core::containers::count(&doc.data, srv.id),
+            None => doc.data.devices.iter().filter(|d| d.addrs.iter().any(|a| a.network == Some(id))).count(),
+        };
         s = s.child(div().flex().items_center().gap(px(8.)).child(div().size(px(10.)).flex_none().rounded_full().bg(t.layer(n.layer))).child(div().flex_1().min_w_0().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(self.network_name(n)))).child(ui::chip(layer_label(n.layer), t.layer(n.layer), 11.));
         if let Some(c) = &n.cidr {
             s = s.child(kv(i18n::t!("app.net.cidr"), c.clone()));
@@ -356,9 +409,12 @@ impl NodoApp {
         if let Some(p) = n.parent.and_then(|p| doc.data.network(p)) {
             s = s.child(kv(i18n::t!("app.net.parent"), p.name.clone()));
         }
+        if let Some(srv) = server {
+            s = s.child(kv(i18n::t!("app.ctr.server"), srv.name.clone()));
+        }
         s = s.child(kv(i18n::t!("app.net.devices"), devices.to_string()));
         for (k, v) in &n.facts {
-            if !v.is_empty() && k != "bridge" {
+            if !v.is_empty() && k != "bridge" && k != "host_device" {
                 s = s.child(kv(k.replace('_', " "), v.clone()));
             }
         }
@@ -462,10 +518,18 @@ impl NodoApp {
                 info = info.child(kv(k, v));
             }
         }
-        for (k, v) in &d.facts {
-            if let Some(label) = fact_label(k).filter(|_| !v.is_empty() && k != "this_computer") {
-                info = info.child(kv(label, v.clone()));
+        let container = d.container_host().is_some();
+        if container {
+            info = info.child(self.container_details(t, d, now, cx));
+        } else {
+            for (k, v) in &d.facts {
+                if let Some(label) = fact_label(k).filter(|_| !v.is_empty() && k != "this_computer") {
+                    info = info.child(kv(label, v.clone()));
+                }
             }
+        }
+        if !container && !is_me && (nodo_core::containers::enabled(d) || matches!(d.kind, DeviceKind::Server | DeviceKind::Vm | DeviceKind::Nas)) {
+            info = info.child(self.containers_toggle(t, d, now, cx));
         }
         info = info.child(self.device_services(t, id, cx));
         if !d.services.is_empty() {
@@ -502,10 +566,18 @@ impl NodoApp {
         let act = |eid: &'static str, ic: IconName, label: String, enabled: bool| ui::outline_button(t, eid).flex_1().justify_center().h(px(30.)).px(px(6.)).text_size(px(12.)).child(icon(ic, 13., t.ink)).child(label).when(!enabled, |b| b.opacity(0.45).cursor_default());
         let row = || div().flex().gap(px(6.));
         let mut actions = div().flex().flex_col().gap(px(6.)).p(px(16.)).border_b_1().border_color(t.border);
-        actions = actions
+        if let Some(server) = d.container_host() {
+            // a container has no address: its logs over the server's SSH, and the server
+            actions = actions.child(row().child(act("a-logs", IconName::SquareTerminal, i18n::t!("app.ctr.logs"), true).on_click(cx.listener(move |this, _, window, cx| this.container_logs(id, window, cx)))).child(act("a-server", IconName::ArrowUp, i18n::t!("app.ctr.open_server"), true).on_click(cx.listener(move |this, _, _, cx| {
+                this.select_device(server, cx);
+                this.center_on(server);
+            }))));
+        } else {
+            actions = actions
             .child(row().child(act("a-ssh", IconName::SquareTerminal, if is_me { i18n::t!("app.term.local_shell") } else { i18n::t!("app.action.ssh_short") }, has_ip || is_me).when(has_ip || is_me, |b| b.on_click(cx.listener(move |this, _, window, cx| this.ssh(id, window, cx))))).child(act("a-web", IconName::Globe, i18n::t!("app.action.web_short"), has_ip).when(has_ip, |b| b.on_click(cx.listener(move |this, _, _, cx| this.open_web(id, cx))))).child(act("a-vnc", IconName::Frame, i18n::t!("app.action.vnc_short"), has_ip).when(has_ip, |b| b.on_click(cx.listener(move |this, _, _, cx| this.open_vnc(id, cx))))))
             .child(row().child(act("a-ip", IconName::Copy, i18n::t!("app.action.copy_ip_short"), has_ip).when(has_ip, |b| b.on_click(cx.listener(move |this, _, _, cx| this.copy_ip(id, cx))))).child(act("a-mac", IconName::Copy, i18n::t!("app.action.copy_mac_short"), has_mac).when(has_mac, |b| b.on_click(cx.listener(move |this, _, _, cx| this.copy_mac(id, cx))))).child(act("a-wol", IconName::Sun, i18n::t!("app.action.wake_short"), has_mac).when(has_mac, |b| b.on_click(cx.listener(move |this, _, _, cx| this.wake(id, cx))))))
             .child(row().child(act("a-ping", IconName::Inspector, i18n::t!("app.action.ping"), has_ip).when(has_ip, |b| b.on_click(cx.listener(move |this, _, window, cx| this.run_tool(id, Tool::Ping, window, cx))))).child(act("a-trace", IconName::Map, i18n::t!("app.action.traceroute"), has_ip).when(has_ip, |b| b.on_click(cx.listener(move |this, _, window, cx| this.run_tool(id, Tool::Traceroute, window, cx))))));
+        }
         let saved = d.saved;
         let monitored = d.monitor;
         let weak = cx.entity().downgrade();
@@ -554,6 +626,84 @@ impl NodoApp {
             hist = hist.child(div().flex().gap(px(8.)).text_size(px(12.)).child(div().flex_none().w(px(104.)).text_color(t.ink_muted).child(crate::util::local_time(e.at))).child(div().flex_1().min_w_0().text_color(c).child(event_label(e.kind, &e.detail))));
         }
         div().flex().flex_col().child(info).child(actions).child(hist)
+    }
+
+    /// A container's state, health, restarts, image, ports, uptime, CPU and memory.
+    fn container_details(&self, t: &Tokens, d: &Device, now: i64, cx: &mut Context<Self>) -> Div {
+        let kv = |k: String, v: String| div().flex().flex_col().gap(px(2.)).child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink_muted).child(k)).child(div().text_size(px(13.)).line_height(px(17.)).child(v));
+        let mono = |k: String, v: String| div().flex().flex_col().gap(px(2.)).child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink_muted).child(k)).child(div().font_family(MONO).text_size(px(12.)).line_height(px(16.)).child(v));
+        let f = |k: &str| d.fact(k).filter(|v| !v.is_empty()).map(str::to_string);
+        let mut s = div().flex().flex_col().gap(px(10.));
+        if let Some(server) = d.container_host().and_then(|h| self.device(h)) {
+            let sid = server.id;
+            s = s.child(div().flex().flex_col().gap(px(2.)).child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink_muted).child(i18n::t!("app.ctr.server"))).child(div().id("ctr-server").text_size(px(13.)).text_color(t.accent).cursor_pointer().hover(|s| s.underline()).child(server.name.clone()).on_click(cx.listener(move |this, _, _, cx| {
+                this.select_device(sid, cx);
+                this.center_on(sid);
+            }))));
+        }
+        let state = f("state").unwrap_or_default();
+        let trouble = container_trouble(d);
+        let mut chips = div().flex().flex_wrap().gap(px(4.)).child(ui::chip(state_label(&state), if state == "running" { t.up } else if trouble { t.danger } else { t.ink_muted }, 11.));
+        if let Some(h) = f("health") {
+            chips = chips.child(ui::chip(health_label(&h), match h.as_str() { "healthy" => t.up, "unhealthy" => t.danger, _ => t.tag }, 11.));
+        }
+        s = s.child(div().flex().flex_col().gap(px(4.)).child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink_muted).child(i18n::t!("app.ctr.state"))).child(chips));
+        if let Some(st) = f("status") {
+            s = s.child(div().text_size(px(12.)).text_color(t.ink_muted).child(st));
+        }
+        let restarts = f("restarts").unwrap_or_else(|| "0".into());
+        s = s.child(kv(i18n::t!("app.ctr.restarts"), i18n::t!("app.ctr.restarts_seen", n = restarts)));
+        if let Some(open) = self.doc.as_ref().and_then(|doc| doc.store.open_incident_of(d.id).ok().flatten()) {
+            s = s.child(div().p(px(8.)).rounded(px(6.)).bg(t.danger.opacity(0.10)).text_size(px(12.)).line_height(px(17.)).text_color(t.danger).child(i18n::t!("app.ctr.incident", cause = open.cause, ago = crate::util::ago(open.start, now))));
+        }
+        if let Some(up) = f("uptime_s").and_then(|u| u.parse::<i64>().ok()).filter(|_| state == "running") {
+            s = s.child(kv(i18n::t!("app.ctr.started"), crate::util::ago(d.last_seen - up, now)));
+        }
+        for (label, key) in [(i18n::t!("app.ctr.cpu"), "cpu"), (i18n::t!("app.ctr.memory"), "memory")] {
+            if let Some(v) = f(key) {
+                s = s.child(kv(label, v));
+            }
+        }
+        for (label, key) in [(i18n::t!("app.ctr.image"), "image"), (i18n::t!("app.ctr.ports"), "ports"), (i18n::t!("app.ctr.hosts"), "traefik_hosts"), (i18n::t!("app.ctr.compose"), "compose"), (i18n::t!("app.ctr.swarm"), "swarm_service"), (i18n::t!("app.ctr.replicas"), "replicas"), (i18n::t!("app.ctr.name"), "container_name"), (i18n::t!("app.ctr.id"), "container_id")] {
+            if let Some(v) = f(key) {
+                s = s.child(mono(label, v.replace(',', ", ")));
+            }
+        }
+        s
+    }
+
+    /// The server's opt-in Containers switch and its last read.
+    fn containers_toggle(&self, t: &Tokens, d: &Device, now: i64, cx: &mut Context<Self>) -> Div {
+        let id = d.id;
+        let on = nodo_core::containers::enabled(d);
+        let busy = self.disc.containers.contains(&id);
+        let user = nodo_core::remote::ssh_user(d);
+        let head = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(div().flex().items_center().gap(px(6.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink_muted).child(ui::kind_svg("containers", 13., t.layer(Layer::Containers))).child(layer_label(Layer::Containers)))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(4.))
+                    .when(on, |r| r.child(ui::icon_button(t, "ctr-refresh", IconName::Redo, true).size(px(24.)).when(busy, |b| b.opacity(0.4)).tooltip(|w, cx| Tooltip::new(i18n::t!("app.ctr.refresh")).build(w, cx)).on_click(cx.listener(move |this, _, _, cx| this.discover_containers(id, true, cx)))))
+                    .child(ui::seg_group(t).child(ui::seg(t, "ctr-off", i18n::t!("app.ctr.off"), !on).on_click(cx.listener(move |this, _, _, cx| if on { this.toggle_containers(id, cx) }))).child(ui::seg(t, "ctr-on", i18n::t!("app.ctr.on"), on).on_click(cx.listener(move |this, _, _, cx| if !on { this.toggle_containers(id, cx) })))),
+            );
+        let mut s = div().flex().flex_col().gap(px(4.)).child(head);
+        let note = |text: String, color: Hsla| div().text_size(px(12.)).line_height(px(17.)).text_color(color).child(text);
+        if !on {
+            let who = user.clone().unwrap_or_else(|| i18n::t!("app.ctr.default_user"));
+            s = s.child(note(i18n::t!("app.ctr.hint", user = who), t.ink_muted));
+        } else if busy {
+            s = s.child(note(i18n::t!("app.ctr.reading"), t.ink_muted));
+        } else if let Some((_, run)) = self.disc.container_runs.iter().find(|(x, _)| *x == id) {
+            s = match &run.error {
+                Some(e) => s.child(note(e.clone(), t.danger)),
+                None => s.child(note(i18n::tn!("app.ctr.count", run.devices, time = crate::util::clock(run.at, now)), t.ink_muted)),
+            };
+        }
+        s
     }
 
     fn render_edit(&self, t: &Tokens, cx: &mut Context<Self>) -> Div {
@@ -610,8 +760,20 @@ impl NodoApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_fields, parse_links};
-    use nodo_core::model::Link;
+    use super::{container_line, container_trouble, parse_fields, parse_links};
+    use nodo_core::model::{Device, Link};
+
+    #[test]
+    fn container_state_on_the_graph() {
+        let ct = |state: &str, health: &str| Device { facts: vec![("state".into(), state.into()), ("health".into(), health.into())], ..Default::default() };
+        assert!(container_trouble(&ct("restarting", "")));
+        assert!(container_trouble(&ct("running", "unhealthy")));
+        assert!(!container_trouble(&ct("exited", "unhealthy")), "a stopped container's last health doesn't count");
+        assert!(!container_trouble(&ct("running", "healthy")));
+        assert_eq!(container_line(&ct("running", "unhealthy")), i18n::t!("app.ctr.h_unhealthy"));
+        assert_eq!(container_line(&ct("running", "healthy")), i18n::t!("app.ctr.st_running"));
+        assert_eq!(container_line(&ct("removed", "")), i18n::t!("app.ctr.st_removed"));
+    }
 
     #[test]
     fn links_and_fields() {

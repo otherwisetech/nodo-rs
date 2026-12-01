@@ -1,9 +1,11 @@
 //! Discovery sources. Passive ones (neighbour table, mDNS, SSDP) run on refresh, and so does
-//! Tailscale when installed (it only reads the local daemon's status); the active subnet scan,
-//! AWS and WireGuard run only when the user asks.
+//! Tailscale when installed (it only reads the local daemon's status) and Containers for the
+//! servers the user turned it on for; the active subnet scan, AWS and WireGuard run only when
+//! the user asks.
 pub mod arp;
 pub mod aws;
 pub mod classify;
+pub mod containers;
 pub mod mdns;
 pub mod netinfo;
 pub mod scan;

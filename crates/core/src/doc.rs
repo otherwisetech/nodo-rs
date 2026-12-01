@@ -24,6 +24,17 @@ pub struct Applied {
     pub lan_before: usize,
 }
 
+/// What [`Doc::apply_containers`] did.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ContainersApplied {
+    pub applied: Applied,
+    /// Containers of the server on the map now (removed ones aside).
+    pub count: usize,
+    /// Incidents opened (container, cause) and closed by this refresh.
+    pub opened: Vec<(DeviceId, String)>,
+    pub closed: Vec<DeviceId>,
+}
+
 impl Doc {
     pub fn create(path: &Path) -> Result<Doc> {
         let store = Store::create(path)?;
@@ -261,6 +272,64 @@ impl Doc {
         Ok(names.len())
     }
 
+    /// Fold a server's containers into the map: they are matched by server + name, the ones
+    /// the server no longer lists are marked removed (offline), and the incident rule runs for
+    /// each (`after`: how long restarting or unhealthy before it is an incident).
+    pub fn apply_containers(&mut self, server: DeviceId, snap: &crate::discover::containers::Snapshot, now: i64, after: i64) -> Result<ContainersApplied> {
+        use crate::containers as c;
+        let Some(host) = self.data.device(server).cloned() else { return Ok(ContainersApplied::default()) };
+        let applied = self.apply(&c::discovery(&host, snap), now)?;
+        let mut out = ContainersApplied { applied, ..Default::default() };
+        let mut dirty = Vec::new();
+        for ct in &snap.containers {
+            let id = c::ident(server, &ct.key());
+            let Some(d) = self.data.devices.iter_mut().find(|d| d.idents.contains(&id)) else { continue };
+            let (w, problem) = c::step(&c::watch_of(d), ct, now, after);
+            d.set_fact(c::STATE_FACT, &serde_json::to_string(&w).unwrap_or_default());
+            d.set_fact("restarts", &w.total.to_string());
+            let dev = d.id;
+            dirty.push(dev);
+            let open = self.store.open_incident_of(dev)?;
+            match (problem, open) {
+                (Some(p), None) => {
+                    let cause = p.cause();
+                    self.store.open_device_incident(dev, now, &cause)?;
+                    out.opened.push((dev, cause));
+                }
+                (None, Some(_)) => {
+                    self.store.close_device_incident(dev, now)?;
+                    out.closed.push(dev);
+                }
+                _ => {}
+            }
+        }
+        // gone from `docker ps -a`: removed on the server
+        let listed: Vec<Ident> = snap.containers.iter().map(|ct| c::ident(server, &ct.key())).collect();
+        let gone: Vec<DeviceId> = self.data.devices.iter().filter(|d| d.container_host() == Some(server) && !c::removed(d) && !d.idents.iter().any(|i| listed.contains(i))).map(|d| d.id).collect();
+        for id in gone {
+            if let Some(d) = self.data.device_mut(id) {
+                d.set_fact("state", "removed");
+                d.online = Some(false);
+            }
+            if self.store.open_incident_of(id)?.is_some() {
+                self.store.close_device_incident(id, now)?;
+                out.closed.push(id);
+            }
+            dirty.push(id);
+        }
+        self.save_ids(&dirty)?;
+        out.count = c::count(&self.data, server);
+        Ok(out)
+    }
+
+    /// Turn Containers on or off for a server. Off leaves its containers on the map as they
+    /// were last seen.
+    pub fn set_containers(&mut self, server: DeviceId, on: bool) -> Result<()> {
+        let Some(mut d) = self.data.device(server).cloned() else { return Ok(()) };
+        crate::containers::set_enabled(&mut d, on);
+        self.update_device(d)
+    }
+
     pub fn rename_network(&mut self, id: NetworkId, name: &str) -> Result<()> {
         if let Some(n) = self.data.networks.iter_mut().find(|n| n.id == id) {
             n.name = name.to_string();
@@ -379,6 +448,79 @@ mod tests {
         assert!(!g.overlay.iter().any(|(d, h, _)| *d == me_node && *h == hub));
         let p = crate::layout::layout(&g, crate::layout::Mode::Radial);
         assert_eq!(p.pos.len(), g.nodes.len());
+    }
+
+    #[test]
+    fn containers_across_refreshes() {
+        use crate::discover::containers::{Health, Snapshot, parse_output, tests::output};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("servers.nodo");
+        let mut doc = Doc::create(&path).unwrap();
+        let server = doc.add_manual("kvm8", Some("100.79.32.16".parse().unwrap()), DeviceKind::Server, 1).unwrap();
+        doc.set_containers(server, true).unwrap();
+        let mut snap = parse_output(&output(), "").unwrap();
+        let after = 5 * 60;
+        let a = doc.apply_containers(server, &snap, 1000, after).unwrap();
+        assert_eq!((a.count, a.applied.report.new.len()), (5, 5));
+        assert!(a.applied.new_lan.is_empty(), "containers are not new LAN devices");
+        assert!(a.opened.is_empty(), "nothing has been wrong for 5 minutes yet");
+        let ids = |doc: &Doc| {
+            let mut v: Vec<(String, DeviceId)> = doc.data.devices.iter().filter(|d| d.container_host() == Some(server)).map(|d| (d.name.clone(), d.id)).collect();
+            v.sort();
+            v
+        };
+        let before = ids(&doc);
+        // a redeploy: the Swarm task gets a new id and name, the web container a new id
+        for c in &mut snap.containers {
+            if c.name == "blog-app.1.x7k2q9" {
+                c.name = "blog-app.1.newtask".into();
+                c.id = "fff".into();
+            }
+            if c.name == "shop-web-1" {
+                c.id = "999".into();
+            }
+        }
+        snap.containers.retain(|c| c.name != "nightly-backup");
+        let a = doc.apply_containers(server, &snap, 1400, after).unwrap();
+        assert_eq!(a.applied.report.new.len(), 0, "the same containers, by server and name");
+        assert_eq!(ids(&doc), before);
+        assert_eq!(a.count, 4, "the backup container was removed");
+        let by = |doc: &Doc, n: &str| doc.data.devices.iter().find(|d| d.name == n).unwrap().clone();
+        let bk = by(&doc, "nightly-backup");
+        assert_eq!((bk.fact("state"), bk.online), (Some("removed"), Some(false)));
+        assert_eq!(by(&doc, "shop-web-1").fact("container_id"), Some("999"));
+        // restarting since 1000 and unhealthy since 1000: incidents at 1400 (over 5 minutes)
+        let db = by(&doc, "shop-db-1").id;
+        let task = by(&doc, "blog-app.1").id;
+        let mut opened: Vec<DeviceId> = a.opened.iter().map(|(d, _)| *d).collect();
+        let mut want = vec![db, task];
+        opened.sort();
+        want.sort();
+        assert_eq!(opened, want);
+        assert!(a.opened.iter().any(|(d, c)| *d == task && c.contains('6')), "unhealthy for 6 minutes");
+        // healthy again: the incident closes
+        for c in &mut snap.containers {
+            if c.name.starts_with("blog-app") {
+                c.health = Some(Health::Healthy);
+                c.uptime_s = Some(3 * 86_400);
+            }
+        }
+        let a = doc.apply_containers(server, &snap, 1700, after).unwrap();
+        assert_eq!(a.closed, vec![task]);
+        assert!(a.opened.is_empty(), "the db's incident is still the one already open");
+        drop(doc);
+        // everything is in the file
+        let doc = Doc::open(&path).unwrap();
+        assert_eq!(ids(&doc), before);
+        let inc = doc.store.incidents(None, 10).unwrap();
+        assert_eq!(inc.iter().filter(|i| i.end.is_none()).map(|i| i.device).collect::<Vec<_>>(), vec![Some(db)]);
+        assert!(crate::containers::enabled(doc.data.device(server).unwrap()));
+        assert_eq!(by(&doc, "shop-db-1").fact("restarts"), Some("3"));
+        // Docker gone quiet: an empty list removes them all (still on the map, offline)
+        let mut doc = doc;
+        let a = doc.apply_containers(server, &Snapshot::default(), 2000, after).unwrap();
+        assert_eq!(a.count, 0);
+        assert_eq!(a.closed, vec![db], "a removed container's incident ends");
     }
 
     #[test]

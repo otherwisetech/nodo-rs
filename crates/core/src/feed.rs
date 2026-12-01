@@ -100,7 +100,7 @@ pub fn from_store(store: &Store, data: &MapData) -> (Vec<DeviceDown>, Vec<Servic
         .unwrap_or_default()
         .into_iter()
         .map(|c| {
-            let inc = open.iter().find(|i| i.service == c.id && i.end.is_none());
+            let inc = open.iter().find(|i| i.service == Some(c.id) && i.end.is_none());
             let cert_until = store.meta(&format!("{CERT_META}{}", c.id)).ok().flatten().and_then(|v| v.parse().ok());
             ServiceStatus { down_since: inc.map(|i| i.start), detail: inc.map(|i| i.cause.clone()).unwrap_or_default(), slow_ms: None, cert_until, check: c }
         })

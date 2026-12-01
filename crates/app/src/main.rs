@@ -166,7 +166,7 @@ fn kind_icon(file: &str) -> Option<&'static [u8]> {
             }
         };
     }
-    icons!("router", "switch", "ap", "server", "nas", "camera", "printer", "tv", "speaker", "phone", "tablet", "laptop", "desktop", "iot", "vm", "vpn", "unknown", "root", "lan", "tailscale", "aws", "wireguard", "internet", "pin")
+    icons!("router", "switch", "ap", "server", "nas", "camera", "printer", "tv", "speaker", "phone", "tablet", "laptop", "desktop", "iot", "vm", "vpn", "unknown", "root", "lan", "tailscale", "aws", "wireguard", "internet", "pin", "container", "containers")
 }
 
 pub(crate) const LOGO_SVG: &str = "icons/nodo-logo.svg";

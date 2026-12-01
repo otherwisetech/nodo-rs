@@ -107,7 +107,7 @@ impl NodoApp {
         }
     }
 
-    fn reload_service_history(&mut self) {
+    pub(crate) fn reload_service_history(&mut self) {
         let Some(doc) = &self.doc else { return };
         let since = nodo_core::time::now() - 31 * DAY;
         self.svc.hours = self.svc.list.iter().map(|s| (s.id, doc.store.service_hours(s.id, since).unwrap_or_default())).collect();
@@ -438,6 +438,12 @@ impl NodoApp {
         // incidents
         let mut inc = div().flex().flex_col().gap(px(3.)).p(px(12.)).border_t_1().border_color(t.border).bg(t.surface).max_h(px(220.)).child(div().flex().items_center().justify_between().child(ui::section_title(t, i18n::t!("app.svc.incidents"))).child(self.add_service_menu("svc-add", None, cx)));
         let names: HashMap<ServiceId, String> = self.svc.list.iter().map(|s| (s.id, s.name.clone())).collect();
+        // a container's incident is named after the container
+        let name_of = |i: &Incident| match (i.service, i.device) {
+            (Some(s), _) => names.get(&s).cloned().unwrap_or_default(),
+            (None, Some(d)) => self.doc.as_ref().and_then(|doc| doc.data.device(d)).map(|d| d.name.clone()).unwrap_or_default(),
+            _ => String::new(),
+        };
         if self.svc.incidents.is_empty() {
             inc = inc.child(div().text_size(px(12.)).text_color(t.ink_muted).child(i18n::t!("app.svc.no_incidents")));
         }
@@ -451,13 +457,81 @@ impl NodoApp {
                     .gap(px(8.))
                     .text_size(px(12.))
                     .child(div().size(px(7.)).rounded_full().bg(if i.end.is_none() { t.danger } else { t.ink_muted.opacity(0.6) }))
-                    .child(div().w(px(180.)).truncate().font_weight(FontWeight::MEDIUM).child(names.get(&i.service).cloned().unwrap_or_default()))
+                    .child(div().w(px(180.)).flex().items_center().gap(px(5.)).min_w_0().when(i.service.is_none(), |d| d.child(ui::kind_svg("container", 12., t.layer(nodo_core::model::Layer::Containers)))).child(div().truncate().font_weight(FontWeight::MEDIUM).child(name_of(i))))
                     .child(div().w(px(150.)).text_color(t.ink_muted).child(crate::util::local_time(i.start)))
                     .child(div().w(px(110.)).child(if i.end.is_none() { i18n::t!("app.svc.ongoing", d = d) } else { i18n::t!("app.svc.lasted", d = d) }))
                     .child(div().flex_1().min_w_0().truncate().text_color(t.ink_muted).child(i.cause.clone())),
             );
         }
-        div().flex().flex_col().size_full().bg(t.surface).child(head).child(list).child(inc).into_any_element()
+        div().flex().flex_col().size_full().bg(t.surface).child(head).child(list).when_some(self.suggested_checks(t, cx), |d, s| d.child(s)).child(inc).into_any_element()
+    }
+
+    fn dismissed_suggestions(&self) -> Vec<String> {
+        self.doc.as_ref().and_then(|d| d.setting(nodo_core::containers::DISMISSED_SETTING)).map(|v| v.lines().map(str::to_string).collect()).unwrap_or_default()
+    }
+
+    pub fn container_suggestions(&self) -> Vec<nodo_core::containers::Suggestion> {
+        let Some(doc) = &self.doc else { return Vec::new() };
+        nodo_core::containers::suggestions(&doc.data, &self.svc.list, &self.dismissed_suggestions(), &nodo_core::containers::magic_suffixes(&doc.data))
+    }
+
+    /// Published ports and Traefik hosts of running containers, offered as checks: nothing
+    /// is watched until the user adds it.
+    fn suggested_checks(&self, t: &Tokens, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let list = self.container_suggestions();
+        if list.is_empty() {
+            return None;
+        }
+        let mut d = div().id("svc-suggest").flex().flex_col().gap(px(3.)).p(px(12.)).border_t_1().border_color(t.border).bg(t.surface).max_h(px(200.)).overflow_y_scroll().child(div().flex().flex_col().gap(px(1.)).child(ui::section_title(t, i18n::t!("app.svc.suggested"))).child(div().text_size(px(12.)).text_color(t.ink_muted).child(i18n::t!("app.svc.suggested_hint"))));
+        for (k, s) in list.into_iter().take(30).enumerate() {
+            let dev = self.doc.as_ref().and_then(|doc| doc.data.device(s.device)).map(|d| d.name.clone()).unwrap_or_default();
+            let key = s.key();
+            let (add, skip) = (s.clone(), key.clone());
+            d = d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(12.))
+                    .child(ui::chip(kind_label(s.spec.kind), t.ink_muted, 10.))
+                    .child(div().w(px(200.)).truncate().font_weight(FontWeight::MEDIUM).child(s.name.clone()))
+                    .child(div().flex_1().min_w_0().truncate().font_family(MONO).text_color(t.ink_muted).child(s.spec.target.clone()))
+                    .child(div().w(px(140.)).truncate().text_color(t.ink_muted).child(dev))
+                    .child(ui::outline_button(t, ("sug-add", k)).h(px(24.)).px(px(8.)).text_size(px(12.)).child(i18n::t!("app.svc.suggest_add")).on_click(cx.listener(move |this, _, _, cx| this.add_suggested(add.clone(), cx))))
+                    .child(ui::icon_button(t, ("sug-skip", k), IconName::Close, true).size(px(24.)).tooltip(|w, cx| gpui_component::tooltip::Tooltip::new(i18n::t!("app.svc.suggest_dismiss")).build(w, cx)).on_click(cx.listener(move |this, _, _, cx| this.dismiss_suggested(skip.clone(), cx)))),
+            );
+        }
+        Some(d)
+    }
+
+    pub fn add_suggested(&mut self, s: nodo_core::containers::Suggestion, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        let check = ServiceCheck { id: 0, name: s.name, device: Some(s.device), spec: s.spec, enabled: true };
+        match doc.store.save_service(&check) {
+            Ok(id) => {
+                self.svc.list = doc.store.services().unwrap_or_default();
+                if let Some(e) = &self.svc.engine {
+                    e.set_checks(self.svc.list.clone());
+                    e.check_now(id);
+                }
+                self.reload_service_history();
+            }
+            Err(e) => self.toast(i18n::t!("app.error.save", detail = e), cx),
+        }
+        cx.notify();
+    }
+
+    pub fn dismiss_suggested(&mut self, key: String, cx: &mut Context<Self>) {
+        let mut list = self.dismissed_suggestions();
+        if !list.contains(&key) {
+            list.push(key);
+        }
+        if let Some(doc) = self.doc.as_mut()
+            && let Err(e) = doc.set_setting(nodo_core::containers::DISMISSED_SETTING, &list.join("\n"))
+        {
+            self.toast(i18n::t!("app.error.save", detail = e), cx);
+        }
+        cx.notify();
     }
 
     /// The device panel's services section.
