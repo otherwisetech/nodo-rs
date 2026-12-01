@@ -235,7 +235,7 @@ pub struct Addr {
 }
 
 /// A service offered by the device (mDNS type, SSDP device type or an open port).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
 pub struct Service {
     /// `_ssh._tcp`, `urn:schemas-upnp-org:device:MediaRenderer:1`, `tcp/443`…
     pub name: String,
@@ -243,6 +243,10 @@ pub struct Service {
     pub port: Option<u16>,
     #[serde(default)]
     pub label: Option<String>,
+    /// Found by *Discover services* over SSH (see [`crate::host_services`]): replaced on every
+    /// run, unlike what mDNS / SSDP / a scan add.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub discovered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

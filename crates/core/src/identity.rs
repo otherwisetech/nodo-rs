@@ -641,7 +641,7 @@ mod tests {
         let mut m = MapData::default();
         let mut md = Observation::new(Layer::Lan, Source::Mdns).ident(IdentKind::Mdns, "pi.local").ident(IdentKind::Host, "pi.local");
         md.ips.push("192.168.1.23".parse().unwrap());
-        md.services.push(Service { name: "_ssh._tcp".into(), port: Some(22), label: None });
+        md.services.push(Service { name: "_ssh._tcp".into(), port: Some(22), label: None, discovered: false });
         let mut ts = Observation::new(Layer::Tailscale, Source::Tailscale).ident(IdentKind::TailscaleNode, "nPi").ident(IdentKind::Host, "pi");
         ts.ips.push("100.101.1.3".parse().unwrap());
         ts.name = Some("pi".into());

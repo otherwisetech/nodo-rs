@@ -612,3 +612,19 @@ app.svc.suggested = Suggested checks
 app.svc.suggested_hint = From your containers’ published ports and Traefik hosts. Nothing is watched until you add it.
 app.svc.suggest_add = Add
 app.svc.suggest_dismiss = Don’t suggest this again
+
+# Discover services
+app.hostsvc.discover = Discover
+app.hostsvc.running = Discovering…
+app.hostsvc.tooltip = SSH in (read-only, no password) and list what this device runs: open ports, Docker containers, system services
+app.hostsvc.hint = Discover lists what this server runs over SSH. It uses the “ssh user” field (Edit) and your SSH key.
+app.hostsvc.title = Discovered
+app.hostsvc.open = Open in the browser
+app.hostsvc.watch = Watch it (add a Status check)
+app.hostsvc.summary.one = {n} service · {when}
+app.hostsvc.summary.other = {n} services · {when}
+app.hostsvc.auto_on = Refreshes every 6 h
+app.hostsvc.auto_off = Refresh by hand
+app.hostsvc.auto_tip = Click to switch between refreshing every 6 hours while the map is open and only when you press Discover
+app.hostsvc.found.one = {name}: {n} service ({new} new, {gone} gone).
+app.hostsvc.found.other = {name}: {n} services ({new} new, {gone} gone).

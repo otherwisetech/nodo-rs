@@ -9,10 +9,11 @@ crates/core   nodo-core (lib `nodo_core`), no UI:
               model.rs (networks, devices, identities, observations), db.rs (SQLite map file:
               migrations, integrity check, application id), doc.rs (an open map: apply discovery,
               edits, merge / split, import), identity.rs (observation → device, merge, split),
-              discover/ (arp, netinfo, mdns, ssdp, scan, tailscale, aws, wireguard, containers,
+              discover/ (arp, netinfo, mdns, ssdp, scan, tailscale, aws, wireguard, containers, host,
               classify: each a pure parser tested on fixtures plus a thin runner), containers.rs
               (a server's Docker containers on the map: observations, server + name identity,
-              incident rule, suggested checks), probe.rs (ping / TCP),
+              incident rule, suggested checks), host_services.rs (*Discover services*: ports →
+              named services, apply / replace discovered ones, 6 h refresh), probe.rs (ping / TCP),
               monitor.rs (pure state machine + Engine thread), graph.rs + layout.rs (tree and
               positions: radial, by subnet, by network), export.rs (CSV / JSON / Mermaid, CSV
               import), render.rs (scene → SVG / PDF), mac.rs (+ data/oui.tsv.gz), tools.rs
@@ -29,7 +30,7 @@ crates/core   nodo-core (lib `nodo_core`), no UI:
               events, live or from the file), sync.rs (devices / sites → shared registry),
               background.rs (Otherwise Helper's monitor job)
 crates/i18n   nodo-i18n: embedded translation catalogs, t!/tn!/tv! macros, i18n guard tests
-crates/cli    `nodo`: list / show / scan / containers / export / maps / map move / today / sync / mcp (mcp.rs: stdio MCP
+crates/cli    `nodo`: list / show / scan / containers / discover-services / export / maps / map move / today / sync / mcp (mcp.rs: stdio MCP
               server, read-only unless --allow-writes or --propose), on the same core
 crates/app    `nodo-app` (GPUI + gpui-component). app.rs: window, files, top bar, footer, About;
               map_view.rs: toolbar, graph canvas (rama's worktree-map approach), list;
@@ -39,7 +40,7 @@ crates/app    `nodo-app` (GPUI + gpui-component). app.rs: window, files, top bar
               terminal/: embedded terminal (from plate: alacritty_terminal model, GPUI view, keys,
               colours; state.rs = pure dock / tab state; panel.rs = dock UI + SSH / ping tabs);
               launch.rs: external terminals (from rama); star.rs: GitHub star (from rama);
-              services_ui.rs: Status view, service dialog, badges, suggested checks; share_ui.rs: file sharing;
+              services_ui.rs: Status view, service dialog, badges, suggested checks, Discover services; share_ui.rs: file sharing;
               otherwise.rs: link pump, Today feed of all windows, registry sync, Vigía links
               mapfile_ui.rs: Save As / Move / Rename / Show in Finder, recent maps' menu,
               lock heartbeat and the open-elsewhere / conflict-copy notices
@@ -65,6 +66,14 @@ crates/app    `nodo-app` (GPUI + gpui-component). app.rs: window, files, top bar
   they are placed by the `container_host` fact, known by `IdentKind::Container`
   (`<server id>/<name>`), and their incidents are device rows of `service_incidents`
   (migration 5). Tests use fixtures, never a real server.
+- **Discover services is per device, on the user's click, and read-only.** `discover/host.rs`
+  uses the same ssh rules with its own constant `REMOTE`: `hostname`, `cat /etc/os-release`,
+  `ss -ltnp`, `systemctl list-units --type=service --state=running`, `docker ps -a`, `docker
+  service ls` — nothing else, never `sudo`. Results are `model::Service { discovered: true }`
+  (JSON in `devices.services`, no migration); a run replaces only those, never other sources'
+  services or the user's Status checks. After the first success the app re-runs it every
+  `host_services::AUTO_EVERY` (6 h) while the map is open, for devices with the
+  `services_discovery = on` fact; it's not a scan of other hosts.
 - **File sharing is opt-in and peer-to-peer.** `core/share/` (crypto.rs: handshake + pinned
   Ed25519 keys + SAS pairing code, all from `ring`; transfer.rs: offer / accept-with-offset /
   chunks / SHA-256; mod.rs: receiver, mDNS `_nodo._tcp`, zip, unique names, quarantine) and

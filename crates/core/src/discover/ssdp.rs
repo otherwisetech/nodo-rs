@@ -96,7 +96,7 @@ pub fn to_observations(responses: &[Response], descriptions: &BTreeMap<String, D
         if let Some(st) = &r.st
             && st.starts_with("urn:")
         {
-            let svc = Service { name: st.clone(), port: None, label: None };
+            let svc = Service { name: st.clone(), port: None, label: None, discovered: false };
             if !o.services.contains(&svc) {
                 o.services.push(svc);
             }
@@ -124,7 +124,7 @@ pub fn to_observations(responses: &[Response], descriptions: &BTreeMap<String, D
                 if o.kind.is_none() {
                     o.kind = crate::discover::classify::from_ssdp(t);
                 }
-                let svc = Service { name: t.clone(), port: None, label: d.friendly_name.clone() };
+                let svc = Service { name: t.clone(), port: None, label: d.friendly_name.clone(), discovered: false };
                 if !o.services.contains(&svc) {
                     o.services.push(svc);
                 }

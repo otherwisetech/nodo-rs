@@ -35,6 +35,13 @@ pub struct ContainersApplied {
     pub closed: Vec<DeviceId>,
 }
 
+/// What [`Doc::apply_host_services`] did.
+#[derive(Debug, Default)]
+pub struct HostApplied {
+    pub change: crate::host_services::Change,
+    pub containers: Option<ContainersApplied>,
+}
+
 impl Doc {
     pub fn create(path: &Path) -> Result<Doc> {
         let store = Store::create(path)?;
@@ -322,6 +329,24 @@ impl Doc {
         Ok(out)
     }
 
+    /// Fold a *Discover services* run into the map: the device's discovered services, host
+    /// name, OS and type (see [`crate::host_services::apply`]); when Docker answered, its
+    /// containers too, as children of the device on the Containers layer (Containers turned on
+    /// for it, so they keep refreshing).
+    pub fn apply_host_services(&mut self, id: DeviceId, inv: &crate::discover::host::Inventory, now: i64, after: i64) -> Result<HostApplied> {
+        let Some(mut d) = self.data.device(id).cloned() else { return Ok(HostApplied::default()) };
+        let change = crate::host_services::apply(&mut d, inv, now);
+        if inv.snapshot().is_some() {
+            crate::containers::set_enabled(&mut d, true);
+        }
+        self.update_device(d)?;
+        let containers = match inv.snapshot() {
+            Some(snap) => Some(self.apply_containers(id, snap, now, after)?),
+            None => None,
+        };
+        Ok(HostApplied { change, containers })
+    }
+
     /// Turn Containers on or off for a server. Off leaves its containers on the map as they
     /// were last seen.
     pub fn set_containers(&mut self, server: DeviceId, on: bool) -> Result<()> {
@@ -544,5 +569,29 @@ mod tests {
         let doc = Doc::open(&path).unwrap();
         assert_eq!(doc.this_computer, None);
         assert!(doc.data.device(id).unwrap().fact("this_computer").is_none(), "the old flag is dropped on open");
+    }
+
+    #[test]
+    fn discovered_services_and_their_containers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut doc = Doc::create(&dir.path().join("vps.nodo")).unwrap();
+        let id = doc.add_manual("vps", Some("203.0.113.5".parse().unwrap()), DeviceKind::Unknown, 1).unwrap();
+        let inv = crate::discover::host::parse_output(&crate::discover::host::tests::output(), "").unwrap();
+        let a = doc.apply_host_services(id, &inv, 100, 300).unwrap();
+        assert!(a.change.kind_set);
+        assert_eq!(a.containers.as_ref().unwrap().count, 5);
+        let d = doc.data.device(id).unwrap();
+        assert_eq!(d.kind, DeviceKind::Server);
+        assert!(crate::containers::enabled(d), "the containers keep refreshing");
+        assert_eq!(d.services.iter().filter(|s| s.discovered).count(), a.change.total);
+        assert!(doc.data.devices.iter().filter(|x| x.container_host() == Some(id)).count() == 5);
+        // a server without Docker: services only
+        let mut no_docker = inv.clone();
+        no_docker.docker = Some(Err(crate::discover::containers::FetchError::NoDocker));
+        let b = doc.apply_host_services(id, &no_docker, 200, 300).unwrap();
+        assert!(b.containers.is_none());
+        drop(doc);
+        let doc = Doc::open(&dir.path().join("vps.nodo")).unwrap();
+        assert!(doc.data.device(id).unwrap().services.iter().any(|s| s.discovered && s.name == "SSH"), "kept in the file");
     }
 }

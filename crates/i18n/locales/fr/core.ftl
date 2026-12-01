@@ -81,3 +81,7 @@ core.containers.docker_failed = Échec de docker ps : {detail}
 core.containers.inc_restarting = Redémarre depuis {minutes} min
 core.containers.inc_unhealthy = En mauvaise santé depuis {minutes} min
 core.containers.inc_loop = A redémarré {n} fois en une heure
+
+# Découvrir les services
+core.hostsvc.auth_no_user = SSH a refusé la clé et {device} n’a pas d’utilisateur SSH : ssh a donc pris votre propre nom d’utilisateur. Ajoutez un champ « ssh user » dans Modifier (par exemple root ou ubuntu) ; Nodo ne demande jamais de mot de passe.
+core.hostsvc.auth_user = SSH a refusé la clé pour {user}. Vérifiez que `ssh {user}@…` fonctionne depuis un terminal sans mot de passe (une clé SSH ou votre agent), ou changez le champ « ssh user » dans Modifier.

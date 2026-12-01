@@ -136,7 +136,7 @@ fn probe_host(host: Ipv4Addr, opts: &ScanOptions, prober: &dyn Prober, pacer: &P
     o.ips.push(ip);
     o.online = Some(true);
     o.latency_ms = best;
-    o.services = open.iter().map(|&p| Service { name: format!("tcp/{p}"), port: Some(p), label: None }).collect(); // i18n-ok: service id
+    o.services = open.iter().map(|&p| Service { name: format!("tcp/{p}"), port: Some(p), label: None, discovered: false }).collect(); // i18n-ok: service id
     o.kind = crate::discover::classify::from_ports(&open);
     if open.contains(&80) || open.contains(&443) || open.contains(&8080) {
         let url = if open.contains(&443) { format!("https://{host}") } else if open.contains(&80) { format!("http://{host}") } else { format!("http://{host}:8080") };

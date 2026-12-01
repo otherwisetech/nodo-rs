@@ -612,3 +612,19 @@ app.svc.suggested = Vérifications suggérées
 app.svc.suggested_hint = D’après les ports publiés et les hôtes Traefik de vos conteneurs. Rien n’est surveillé tant que vous ne l’ajoutez pas.
 app.svc.suggest_add = Ajouter
 app.svc.suggest_dismiss = Ne plus suggérer
+
+# Découvrir les services
+app.hostsvc.discover = Découvrir
+app.hostsvc.running = Découverte…
+app.hostsvc.tooltip = Se connecte en SSH (lecture seule, sans mot de passe) et liste ce que cet appareil exécute : ports ouverts, conteneurs Docker, services système
+app.hostsvc.hint = Découvrir liste ce que ce serveur exécute via SSH. Utilise le champ « ssh user » (Modifier) et votre clé SSH.
+app.hostsvc.title = Découverts
+app.hostsvc.open = Ouvrir dans le navigateur
+app.hostsvc.watch = Le surveiller (ajouter une vérification d’état)
+app.hostsvc.summary.one = {n} service · {when}
+app.hostsvc.summary.other = {n} services · {when}
+app.hostsvc.auto_on = Actualisé toutes les 6 h
+app.hostsvc.auto_off = Actualiser à la main
+app.hostsvc.auto_tip = Cliquez pour choisir entre une actualisation toutes les 6 heures tant que la carte est ouverte et seulement quand vous appuyez sur Découvrir
+app.hostsvc.found.one = {name} : {n} service ({new} nouveaux, {gone} disparus).
+app.hostsvc.found.other = {name} : {n} services ({new} nouveaux, {gone} disparus).

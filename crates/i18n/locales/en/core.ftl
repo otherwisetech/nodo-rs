@@ -81,3 +81,7 @@ core.containers.docker_failed = docker ps failed: {detail}
 core.containers.inc_restarting = Restarting for {minutes} min
 core.containers.inc_unhealthy = Unhealthy for {minutes} min
 core.containers.inc_loop = Restarted {n} times within an hour
+
+# Discover services
+core.hostsvc.auth_no_user = SSH refused the key, and {device} has no SSH user set, so ssh used your own user name. Add an “ssh user” field in Edit (for example root or ubuntu); Nodo never asks for passwords.
+core.hostsvc.auth_user = SSH refused the key for {user}. Check that `ssh {user}@…` works from a terminal without a password (an SSH key or your agent), or change the “ssh user” field in Edit.

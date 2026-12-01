@@ -41,8 +41,24 @@ pub struct DiscState {
     pub containers: Vec<DeviceId>,
     /// The last Containers run of each server, for the Sources panel.
     pub container_runs: Vec<(DeviceId, SourceRun)>,
+    /// Devices whose services are being discovered right now.
+    pub host_services: Vec<DeviceId>,
+    /// The last *Discover services* run of each device (this session).
+    pub host_runs: Vec<(DeviceId, HostRun)>,
     auto_gen: u64,
 }
+
+/// The last *Discover services* run on a device: when, and what went wrong or what to know
+/// (Docker missing, no permission on its socket).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostRun {
+    pub at: i64,
+    pub error: Option<String>,
+    pub note: Option<String>,
+}
+
+/// A failed automatic run is tried again after this long, not on every refresh.
+const HOST_RETRY: i64 = 3600;
 
 /// "Tailscale: 12 devices · updated 10:42" or what went wrong.
 #[derive(Debug, Clone, PartialEq)]
@@ -232,6 +248,7 @@ impl NodoApp {
                 // after the LAN devices are in, so tailnet nodes can join them
                 this.auto_tailscale(cx);
                 this.auto_containers(cx);
+                this.auto_host_services(cx);
             })
             .ok();
         })
@@ -441,21 +458,7 @@ impl NodoApp {
             Ok(snap) => {
                 let Some(doc) = self.doc.as_mut() else { return };
                 match doc.apply_containers(server, &snap, now, after) {
-                    Ok(a) => {
-                        let name_of = |this: &Self, id: DeviceId| this.doc.as_ref().and_then(|doc| doc.data.device(id)).map(|d| d.name.clone()).unwrap_or_default();
-                        let server_name = name_of(self, server);
-                        for (id, cause) in &a.opened {
-                            let name = name_of(self, *id);
-                            self.mon.alerts.insert(0, Alert { at: now, device: *id, kind: AlertKind::Container { cause: cause.clone() }, name: name.clone() });
-                            let body = i18n::t!("app.alert.container_body", name = name, server = server_name.clone(), cause = cause.clone());
-                            notify(&i18n::t!("app.alert.container_title"), &body);
-                            self.toast(body, cx);
-                        }
-                        if !a.opened.is_empty() || !a.closed.is_empty() {
-                            self.reload_service_history();
-                        }
-                        SourceRun { at: now, devices: a.count, error: None }
-                    }
+                    Ok(a) => self.containers_applied(server, &a, now, cx),
                     Err(e) => SourceRun { at: now, devices: 0, error: Some(i18n::t!("app.error.save", detail = e)) },
                 }
             }
@@ -470,6 +473,114 @@ impl NodoApp {
         self.disc.container_runs.retain(|(s, _)| *s != server);
         self.disc.container_runs.push((server, run));
         self.retarget();
+        self.touch(cx);
+    }
+
+    /// Alerts for the container incidents a refresh opened; the Sources line for it.
+    fn containers_applied(&mut self, server: DeviceId, a: &nodo_core::doc::ContainersApplied, now: i64, cx: &mut Context<Self>) -> SourceRun {
+        let name_of = |this: &Self, id: DeviceId| this.doc.as_ref().and_then(|doc| doc.data.device(id)).map(|d| d.name.clone()).unwrap_or_default();
+        let server_name = name_of(self, server);
+        for (id, cause) in &a.opened {
+            let name = name_of(self, *id);
+            self.mon.alerts.insert(0, Alert { at: now, device: *id, kind: AlertKind::Container { cause: cause.clone() }, name: name.clone() });
+            let body = i18n::t!("app.alert.container_body", name = name, server = server_name.clone(), cause = cause.clone());
+            notify(&i18n::t!("app.alert.container_title"), &body);
+            self.toast(body, cx);
+        }
+        if !a.opened.is_empty() || !a.closed.is_empty() {
+            self.reload_service_history();
+        }
+        SourceRun { at: now, devices: a.count, error: None }
+    }
+
+    /// Devices with *Discover services* on whose last run is older than
+    /// `host_services::AUTO_EVERY` (a failed one waits [`HOST_RETRY`]).
+    fn auto_host_services(&mut self, cx: &mut Context<Self>) {
+        let now = nodo_core::time::now();
+        let Some(doc) = &self.doc else { return };
+        let ids: Vec<DeviceId> = nodo_core::host_services::due(&doc.data, now).into_iter().filter(|id| !self.disc.host_runs.iter().any(|(x, r)| x == id && now - r.at < HOST_RETRY)).collect();
+        for id in ids {
+            self.discover_services(id, false, cx);
+        }
+    }
+
+    /// SSH into a device and keep what it runs as its discovered services (read-only commands,
+    /// see `nodo_core::discover::host`). `manual`: the outcome also shows as a toast.
+    pub fn discover_services(&mut self, id: DeviceId, manual: bool, cx: &mut Context<Self>) {
+        if self.disc.host_services.contains(&id) {
+            return;
+        }
+        let Some(doc) = &self.doc else { return };
+        let Some(dev) = doc.data.device(id) else { return };
+        let target = nodo_core::containers::ssh_target(&doc.data, dev);
+        let user = nodo_core::remote::ssh_user(dev);
+        let name = dev.name.clone();
+        self.disc.host_services.push(id);
+        let task = cx.background_executor().spawn(async move { target.and_then(|(u, h)| nodo_core::discover::host::fetch(u.as_deref(), &h)) });
+        cx.spawn(async move |this, cx| {
+            let r = task.await;
+            this.update(cx, |this, cx| {
+                this.disc.host_services.retain(|x| *x != id);
+                this.fold_host_services(id, r, user, name, manual, cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn fold_host_services(&mut self, id: DeviceId, r: Result<nodo_core::discover::host::Inventory, nodo_core::discover::containers::FetchError>, user: Option<String>, name: String, manual: bool, cx: &mut Context<Self>) {
+        let now = nodo_core::time::now();
+        let after = self.monitor_config().down_after.as_secs() as i64;
+        let run = match r {
+            Ok(inv) => {
+                let note = inv.docker_error().map(|e| nodo_core::discover::containers::message(e, user.as_deref()));
+                let Some(doc) = self.doc.as_mut() else { return };
+                match doc.apply_host_services(id, &inv, now, after) {
+                    Ok(a) => {
+                        if let Some(c) = &a.containers {
+                            let run = self.containers_applied(id, c, now, cx);
+                            self.disc.container_runs.retain(|(s, _)| *s != id);
+                            self.disc.container_runs.push((id, run));
+                        }
+                        let ch = &a.change;
+                        if manual || !ch.new.is_empty() || !ch.gone.is_empty() {
+                            let mut msg = i18n::tn!("app.hostsvc.found", ch.total, name = name.clone(), new = ch.new.len(), gone = ch.gone.len());
+                            if let Some(n) = &note {
+                                msg = format!("{msg} {n}"); // i18n-ok: joins two messages
+                            }
+                            if manual || !ch.gone.is_empty() {
+                                self.toast(msg, cx);
+                            }
+                        }
+                        HostRun { at: now, error: None, note }
+                    }
+                    Err(e) => HostRun { at: now, error: Some(i18n::t!("app.error.save", detail = e)), note: None },
+                }
+            }
+            Err(e) => {
+                let msg = nodo_core::host_services::message(&e, user.as_deref(), &name);
+                if manual {
+                    self.toast(msg.clone(), cx);
+                }
+                HostRun { at: now, error: Some(msg), note: None }
+            }
+        };
+        self.disc.host_runs.retain(|(x, _)| *x != id);
+        self.disc.host_runs.push((id, run));
+        self.retarget();
+        self.touch(cx);
+    }
+
+    /// Turn the periodic *Discover services* refresh of a device on or off.
+    pub fn toggle_host_auto(&mut self, id: DeviceId, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        let Some(mut d) = doc.data.device(id).cloned() else { return };
+        let on = !nodo_core::host_services::auto(&d);
+        nodo_core::host_services::set_auto(&mut d, on);
+        if let Err(e) = doc.update_device(d) {
+            self.toast(i18n::t!("app.error.save", detail = e), cx);
+        }
         self.touch(cx);
     }
 
@@ -729,7 +840,7 @@ mod tests {
 
     #[test]
     fn ports_to_probe() {
-        let d = Device { services: vec![Service { name: "tcp/443".into(), port: Some(443), label: None }, Service { name: "_ssh._tcp".into(), port: Some(22), label: None }, Service { name: "urn:x".into(), port: None, label: None }], ..Default::default() };
+        let d = Device { services: vec![Service { name: "tcp/443".into(), port: Some(443), label: None, discovered: false }, Service { name: "_ssh._tcp".into(), port: Some(22), label: None, discovered: false }, Service { name: "urn:x".into(), port: None, label: None, discovered: false }], ..Default::default() };
         assert_eq!(probe_ports(&d), vec![22, 443]);
         assert_eq!(probe_ports(&Device::default()), vec![22, 80, 443]);
     }

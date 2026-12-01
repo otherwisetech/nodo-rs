@@ -81,3 +81,7 @@ core.containers.docker_failed = docker ps falhou: {detail}
 core.containers.inc_restarting = Reiniciando há {minutes} min
 core.containers.inc_unhealthy = Não saudável há {minutes} min
 core.containers.inc_loop = Reiniciou {n} vezes em uma hora
+
+# Descobrir serviços
+core.hostsvc.auth_no_user = O SSH recusou a chave e {device} não tem usuário SSH, então o ssh usou o seu próprio usuário. Adicione um campo “ssh user” em Editar (por exemplo root ou ubuntu); o Nodo nunca pede senhas.
+core.hostsvc.auth_user = O SSH recusou a chave para {user}. Verifique se `ssh {user}@…` funciona num terminal sem senha (uma chave SSH ou seu agente), ou mude o campo “ssh user” em Editar.
