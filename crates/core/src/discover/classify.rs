@@ -198,12 +198,12 @@ mod tests {
         assert_eq!(from_vendor("Synology Incorporated"), Some(DeviceKind::Nas));
         assert_eq!(from_vendor("Espressif Inc."), Some(DeviceKind::Iot));
         assert_eq!(from_os("iOS"), Some(DeviceKind::Phone));
-        let mut d = Device { services: vec![Service { name: "_airplay._tcp".into(), port: Some(7000), label: None }, Service { name: "_ipp._tcp".into(), port: Some(631), label: None }], ..Default::default() };
+        let mut d = Device { services: vec![Service { name: "_airplay._tcp".into(), port: Some(7000), label: None, discovered: false }, Service { name: "_ipp._tcp".into(), port: Some(631), label: None, discovered: false }], ..Default::default() };
         assert_eq!(guess(&d, false), DeviceKind::Printer);
         assert_eq!(guess(&d, true), DeviceKind::Router);
         d.model = Some("AppleTV11,1".into());
         assert_eq!(guess(&d, false), DeviceKind::Tv);
-        let svc = |n: &str| Service { name: n.into(), port: Some(1), label: None };
+        let svc = |n: &str| Service { name: n.into(), port: Some(1), label: None, discovered: false };
         let mac = Device { services: vec![svc("_airplay._tcp"), svc("_ssh._tcp"), svc("_rfb._tcp")], ..Default::default() };
         assert_eq!(guess(&mac, false), DeviceKind::Desktop, "a Mac doing AirPlay is not a TV");
         assert_eq!(guess(&Device { services: vec![svc("_ssh._tcp")], ..Default::default() }, false), DeviceKind::Server);

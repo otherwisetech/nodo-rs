@@ -694,7 +694,7 @@ mod tests {
             vendor: Some("Synology Incorporated".into()),
             addrs: vec![Addr { ip: "192.168.1.10".parse().unwrap(), layer: Layer::Lan, network: Some(1), source: Source::Arp, last_seen: 5 }],
             idents: vec![Ident::new(IdentKind::Mac, "00:11:32:aa:bb:cc")],
-            services: vec![Service { name: "_smb._tcp".into(), port: Some(445), label: None }],
+            services: vec![Service { name: "_smb._tcp".into(), port: Some(445), label: None, discovered: false }],
             facts: vec![("web_ui".into(), "http://192.168.1.10".into())],
             first_seen: 1,
             last_seen: 5,

@@ -6,6 +6,7 @@ pub mod arp;
 pub mod aws;
 pub mod classify;
 pub mod containers;
+pub mod host;
 pub mod mdns;
 pub mod netinfo;
 pub mod scan;

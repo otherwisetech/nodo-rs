@@ -12,6 +12,7 @@ use gpui_component::button::Button;
 use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::Sizable as _;
+use gpui_component::Disableable as _;
 use nodo_core::db::Incident;
 use nodo_core::model::DeviceId;
 use nodo_core::services::{CheckKind, DAY, Engine, Health, Hour, ServiceCheck, ServiceId, Spec, SvcEvent, SvcState};
@@ -536,12 +537,105 @@ impl NodoApp {
 
     /// The device panel's services section.
     pub(crate) fn device_services(&self, t: &Tokens, id: DeviceId, cx: &mut Context<Self>) -> Div {
-        let mut d = div().flex().flex_col().gap(px(4.)).child(div().flex().items_center().justify_between().child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink_muted).child(i18n::t!("app.svc.title"))).child(self.add_service_menu("svc-add-dev", Some(id), cx)));
+        let dev = self.doc.as_ref().and_then(|doc| doc.data.device(id));
+        // a server, a VM, anything with an address that isn't a container or this computer
+        let can_discover = dev.is_some_and(|d| d.container_host().is_none() && !d.addrs.is_empty()) && self.this_computer() != Some(id);
+        let busy = self.disc.host_services.contains(&id);
+        let discover = Button::new("svc-discover")
+            .outline()
+            .small()
+            .icon(if busy { IconName::LoaderCircle } else { IconName::Inspector })
+            .label(if busy { i18n::t!("app.hostsvc.running") } else { i18n::t!("app.hostsvc.discover") })
+            .disabled(busy)
+            .tooltip(i18n::t!("app.hostsvc.tooltip"))
+            .on_click(cx.listener(move |this, _, _, cx| this.discover_services(id, true, cx)));
+        let head = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.))
+            .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink_muted).child(i18n::t!("app.svc.title")))
+            .child(div().flex().gap(px(4.)).when(can_discover, |r| r.child(discover)).child(self.add_service_menu("svc-add-dev", Some(id), cx)));
+        let mut d = div().flex().flex_col().gap(px(4.)).child(head);
         for s in self.svc.list.iter().filter(|s| s.device == Some(id)) {
             let st = self.svc.states.get(&s.id);
             let lat = st.and_then(|x| x.last.as_ref()).and_then(|o| o.latency_ms).map(|l| format!("{l:.0} ms")).unwrap_or_default(); // i18n-ok: unit
             d = d.child(div().flex().items_center().gap(px(6.)).text_size(px(12.)).child(div().size(px(7.)).rounded_full().bg(health_color(t, st.map(|x| x.health)))).child(div().flex_1().min_w_0().truncate().child(s.name.clone())).child(div().font_family(MONO).text_size(px(11.)).text_color(t.ink_muted).child(lat)));
         }
+        let Some(dev) = dev else { return d };
+        let note = |text: String, color: Hsla| div().text_size(px(12.)).line_height(px(17.)).text_color(color).child(text);
+        let run = self.disc.host_runs.iter().find(|(x, _)| *x == id).map(|(_, r)| r);
+        if let Some(e) = run.and_then(|r| r.error.clone()) {
+            d = d.child(note(e, t.danger));
+        }
+        let found: Vec<&nodo_core::model::Service> = dev.services.iter().filter(|s| s.discovered).collect();
+        if found.is_empty() {
+            if can_discover && run.is_none() && self.svc.list.iter().all(|s| s.device != Some(id)) {
+                d = d.child(note(i18n::t!("app.hostsvc.hint"), t.ink_muted));
+            }
+            return d;
+        }
+        let host = self.doc.as_ref().and_then(|x| nodo_core::containers::ssh_target(&x.data, dev).ok()).map(|(_, h)| h);
+        let mut rows = div().flex().flex_col().gap(px(2.));
+        for (n, s) in found.iter().enumerate() {
+            let url = host.as_deref().and_then(|h| nodo_core::host_services::web_url(s, h));
+            let port = s.port.map(|p| format!(":{p}")).unwrap_or_default(); // i18n-ok: port
+            let svc = (*s).clone();
+            rows = rows.child(
+                div()
+                    .id(("hostsvc", n))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(12.))
+                    .child(div().w(px(48.)).flex_none().font_family(MONO).text_size(px(11.)).text_color(t.ink_muted).child(port))
+                    .child(div().flex_none().child(s.name.clone()))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(11.)).text_color(t.ink_muted).child(s.label.clone().unwrap_or_default()))
+                    .when_some(url, |r, url| r.child(ui::icon_button(t, ("hostsvc-open", n), IconName::Globe, true).size(px(20.)).tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(i18n::t!("app.hostsvc.open")).build(w, cx)).on_click(move |_, _, cx| cx.open_url(&url))))
+                    .when(s.port.is_some(), |r| r.child(ui::icon_button(t, ("hostsvc-watch", n), IconName::Plus, true).size(px(20.)).tooltip(|w, cx| gpui_component::tooltip::Tooltip::new(i18n::t!("app.hostsvc.watch")).build(w, cx)).on_click(cx.listener(move |this, _, window, cx| this.watch_discovered(id, svc.clone(), window, cx))))),
+            );
+        }
+        let now = nodo_core::time::now();
+        let when = nodo_core::host_services::last_run(dev).map(|at| crate::util::ago(at, now)).unwrap_or_default();
+        let auto = nodo_core::host_services::auto(dev);
+        let foot = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.))
+            .child(div().text_size(px(11.)).text_color(t.ink_muted).child(i18n::tn!("app.hostsvc.summary", found.len(), when = when)))
+            .child(
+                div()
+                    .id("hostsvc-auto")
+                    .text_size(px(11.))
+                    .text_color(t.accent)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .child(if auto { i18n::t!("app.hostsvc.auto_on") } else { i18n::t!("app.hostsvc.auto_off") })
+                    .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new(i18n::t!("app.hostsvc.auto_tip")).build(w, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_host_auto(id, cx))),
+            );
+        d = d.child(div().flex().flex_col().gap(px(4.)).pt(px(4.)).child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink_muted).child(i18n::t!("app.hostsvc.title"))).child(rows).child(foot));
+        if let Some(n) = run.and_then(|r| r.note.clone()) {
+            d = d.child(note(n, t.warn));
+        }
         d
+    }
+
+    /// Start a Status check from a discovered service: its web page, else its TCP port.
+    pub fn watch_discovered(&mut self, device: DeviceId, svc: nodo_core::model::Service, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = &self.doc else { return };
+        let Some(dev) = doc.data.device(device) else { return };
+        let Some(port) = svc.port else { return };
+        let Ok((_, host)) = nodo_core::containers::ssh_target(&doc.data, dev) else { return };
+        let name = format!("{} · {}", dev.name, svc.name); // i18n-ok: device · service
+        let target = nodo_core::host_services::web_url(&svc, &host).unwrap_or_else(|| if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") });
+        let kind = if target.contains("://") { CheckKind::Http } else { CheckKind::Tcp };
+        self.open_service(None, Some(Spec::new(kind, &target)), Some(device), window, cx);
+        if let Some(Dialog::Service(f)) = &self.dialog {
+            let (t_in, n_in) = (f.target.clone(), f.name.clone());
+            t_in.update(cx, |s, cx| s.set_value(target, window, cx));
+            n_in.update(cx, |s, cx| s.set_value(name, window, cx));
+        }
     }
 }

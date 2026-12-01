@@ -1,6 +1,6 @@
 //! `nodo`: Nodo's maps from a terminal or an agent, without the window. Same core as the app:
 //! `nodo list --json`, `nodo show <device>`, `nodo scan --passive [--save]`,
-//! `nodo containers [device] [--json]`.
+//! `nodo containers [device] [--json]`, `nodo discover-services <device> [--user U]`.
 mod background;
 mod mcp;
 
@@ -38,7 +38,7 @@ fn parse_args() -> Result<Args, String> {
             "--save" => a.save = true,
             "--aws" => a.aws_profile = Some(it.next().ok_or_else(|| i18n::t!("cli.err.needs_value", flag = "--aws"))?),
             "--region" => a.regions.push(it.next().ok_or_else(|| i18n::t!("cli.err.needs_value", flag = "--region"))?),
-            "--layout" | "-o" | "--output" | "--name" | "--device" | "--interval" | "--keyword" | "--slow" | "--cert-days" | "--expect" | "--propose" => {
+            "--layout" | "-o" | "--output" | "--name" | "--device" | "--interval" | "--keyword" | "--slow" | "--cert-days" | "--expect" | "--propose" | "--user" => {
                 let k = x.trim_start_matches('-').to_string();
                 a.opts.push((k, it.next().ok_or_else(|| i18n::t!("cli.err.needs_value", flag = x.clone()))?));
             }
@@ -409,6 +409,73 @@ fn cmd_containers(a: &Args) -> Result<(), String> {
     if failed { Err(String::new()) } else { Ok(()) }
 }
 
+/// `nodo discover-services <device> [--user U] [--dry-run] [--json]`: SSH into the device
+/// (BatchMode, read-only commands) and keep what it runs as its discovered services, plus its
+/// Docker containers on the Containers layer. `--user` is also saved as the device's SSH user.
+fn cmd_discover_services(a: &Args) -> Result<(), String> {
+    use nodo_core::discover::{containers as dc, host};
+    let q = a.rest.first().ok_or_else(|| i18n::t!("cli.hostsvc.needs"))?;
+    let path = map_path(a)?;
+    let dry = a.flags.iter().any(|f| f == "dry-run");
+    let mut doc = Doc::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut dev = find(&doc.data, q)?.clone();
+    if let Some(u) = a.opt("user") {
+        if !nodo_core::remote::valid_user(u) {
+            return Err(dc::message(&dc::FetchError::BadTarget(u.to_string()), None));
+        }
+        nodo_core::remote::set_ssh_user(&mut dev.fields, u);
+    }
+    let (user, host_name) = nodo_core::containers::ssh_target(&doc.data, &dev).map_err(|e| dc::message(&e, None))?;
+    let inv = host::fetch(user.as_deref(), &host_name).map_err(|e| nodo_core::host_services::message(&e, user.as_deref(), &dev.name))?;
+    let services = nodo_core::host_services::services(&inv);
+    let mut change = None;
+    if !dry {
+        if a.opt("user").is_some() {
+            doc.update_device(dev.clone()).map_err(|e| e.to_string())?;
+        }
+        let after = doc.setting("alert_down_minutes").and_then(|v| v.parse::<i64>().ok()).unwrap_or(5) * 60;
+        change = Some(doc.apply_host_services(dev.id, &inv, nodo_core::time::now(), after).map_err(|e| e.to_string())?);
+    }
+    let docker_note = inv.docker_error().map(|e| dc::message(e, user.as_deref()));
+    if a.json {
+        let v = serde_json::json!({
+            "device": dev.id, "name": dev.name, "host": host_name, "user": user, "saved": !dry,
+            "hostname": inv.hostname, "os": inv.os,
+            "services": services.iter().map(|s| serde_json::json!({"name": s.name, "port": s.port, "label": s.label, "url": nodo_core::host_services::web_url(s, &host_name)})).collect::<Vec<_>>(),
+            "containers": inv.snapshot().map(|s| s.containers.iter().map(|c| serde_json::json!({"name": c.key(), "image": c.image, "state": c.state().id(), "ports": c.ports_raw})).collect::<Vec<_>>()),
+            "docker_error": docker_note,
+            "new": change.as_ref().map(|c| c.change.new.clone()), "gone": change.as_ref().map(|c| c.change.gone.clone()),
+        });
+        println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+        return Ok(());
+    }
+    println!("{}", i18n::t!("cli.hostsvc.header", name = dev.name.clone(), host = host_name.clone(), os = inv.os.clone().unwrap_or_default()));
+    for s in services.iter().filter(|s| s.port.is_some()) {
+        let url = nodo_core::host_services::web_url(s, &host_name).unwrap_or_default();
+        println!("  {}{}{}{url}", pad(&s.port.map(|p| p.to_string()).unwrap_or_default(), 7), pad(&s.name, 22), pad(s.label.as_deref().unwrap_or_default(), 34)); // i18n-ok: layout
+    }
+    let units: Vec<&str> = services.iter().filter(|s| s.port.is_none()).map(|s| s.name.as_str()).collect();
+    if !units.is_empty() {
+        println!("{}", i18n::t!("cli.hostsvc.units", list = units.join(", ")));
+    }
+    if let Some(snap) = inv.snapshot() {
+        println!("{}", i18n::tn!("cli.hostsvc.containers", snap.containers.len(), running = snap.containers.iter().filter(|c| c.running()).count()));
+    }
+    if let Some(n) = docker_note {
+        eprintln!("{n}");
+    }
+    match change {
+        Some(c) => {
+            eprintln!("{}", i18n::t!("cli.hostsvc.saved", map = path.display(), new = c.change.new.len(), gone = c.change.gone.len()));
+            if c.change.kind_set {
+                eprintln!("{}", i18n::t!("cli.hostsvc.kind_set"));
+            }
+        }
+        None => eprintln!("{}", i18n::t!("cli.hostsvc.dry_run")),
+    }
+    Ok(())
+}
+
 /// `nodo export <svg|pdf|mermaid|csv|json> [--layout radial|subnet|network] [-o FILE]`.
 fn cmd_export(a: &Args) -> Result<(), String> {
     let format = a.rest.first().map(String::as_str).unwrap_or("json");
@@ -473,6 +540,7 @@ fn main() -> ExitCode {
         "scan" => cmd_scan(&a),
         "services" | "svc" => cmd_services(&a),
         "containers" => cmd_containers(&a),
+        "discover-services" => cmd_discover_services(&a),
         "export" => cmd_export(&a),
         "today" => cmd_today(&a),
         "sync" => cmd_sync(&a),

@@ -23,6 +23,7 @@ pub mod doc;
 pub mod export;
 pub mod feed;
 pub mod graph;
+pub mod host_services;
 pub mod identity;
 pub mod layout;
 pub mod links;

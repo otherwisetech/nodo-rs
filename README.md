@@ -69,6 +69,19 @@ for scripts and AI agents.
   within an hour** is an incident there, with a notification. It refreshes with the map; the
   Sources section says "Containers on kvm8: 12 · updated 10:42" or what failed, e.g. permission
   denied on the Docker socket with the `sudo usermod -aG docker <user>` fix.
+- **Discover services** (per device, on your click): *Discover* next to *+ Add service* in a
+  device's side panel (or `nodo discover-services <device>`) connects the same way — your `ssh`,
+  `BatchMode=yes`, the *SSH user* field — and runs only read-only commands: `hostname`,
+  `/etc/os-release`, `ss -ltnp`, `systemctl list-units --state=running`, `docker ps -a` and
+  `docker service ls`. Every port other machines can reach becomes a **discovered service**,
+  named from the container that publishes it, a table of well-known ports and images (SSH,
+  HTTPS, PostgreSQL, Redis, Traefik, Grafana…) or the process, with a link for web ones and *+*
+  to turn it into a Status check; notable system services (docker, fail2ban…) are listed too.
+  Running it again replaces only the discovered ones (never your checks or what mDNS / SSDP /
+  a scan found). The host name and OS are filled in, an *Unknown* device becomes a *Server*, and
+  its Docker containers appear under it on the Containers layer. It then refreshes every 6 hours
+  while the map is open (or only by hand). No ssh user, refused key, unknown host key, Docker
+  missing or no access to its socket each get a plain message saying what to do.
 - **Inventory**: name, type (router, switch, access point, server, NAS, camera, printer, TV,
   speaker, phone, tablet, laptop, desktop, IoT, VM / instance, VPN, container), owner, location, tags, notes,
   links (the web UI), custom fields, several IPs and MACs per device. **Saved** devices stay on the
@@ -171,7 +184,7 @@ the panel says so under the input.
 Everything stays on your computer, in the map file you chose. Discovery reads this computer's own
 tables and listens to the LAN; the active scan runs only when you click it. Tailscale, AWS and
 WireGuard are read through their own CLIs; containers through your own `ssh`, only on servers you
-turned Containers on for, with read-only `docker` commands. The only request Nodo makes on its own is reading the
+turned Containers on for (or asked to *Discover services* on), with read-only commands. The only request Nodo makes on its own is reading the
 project's GitHub star count (`api.github.com/repos/otherwisetech/nodo-rs`, no login, nothing about
 you or your networks) at most once a day; turn it off in the globe menu or in Settings. On macOS
 the first discovery asks for *Local Network* access. File sharing only listens when you turn
@@ -193,6 +206,7 @@ nodo scan --aws my-sso-profile --region us-east-1 --json
 nodo export mermaid --layout subnet   # or svg, pdf, csv, json; -o FILE
 nodo containers kvm8 --json           # a server's Docker containers over your ssh (read-only)
 nodo containers --save                # every server with Containers on, merged into the map
+nodo discover-services kvm8 --user root   # what a server runs (ports, containers, services), kept on it
 nodo services add https https://example.com --name "Website" --keyword "Example Domain"
 nodo services list --json             # uptime 24 h / 7 d / 30 d and incidents
 nodo services check                   # run every check now; exit code 1 if one fails

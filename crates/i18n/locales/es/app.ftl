@@ -612,3 +612,19 @@ app.svc.suggested = Chequeos sugeridos
 app.svc.suggested_hint = De los puertos publicados y los hosts de Traefik de tus contenedores. No se vigila nada hasta que lo agregues.
 app.svc.suggest_add = Agregar
 app.svc.suggest_dismiss = No volver a sugerir
+
+# Descubrir servicios
+app.hostsvc.discover = Descubrir
+app.hostsvc.running = Descubriendo…
+app.hostsvc.tooltip = Entra por SSH (solo lectura, sin contraseña) y lista lo que corre este dispositivo: puertos abiertos, contenedores Docker, servicios del sistema
+app.hostsvc.hint = Descubrir lista lo que corre este servidor por SSH. Usa el campo “ssh user” (Editar) y tu llave SSH.
+app.hostsvc.title = Descubiertos
+app.hostsvc.open = Abrir en el navegador
+app.hostsvc.watch = Vigilarlo (agregar un chequeo de Estado)
+app.hostsvc.summary.one = {n} servicio · {when}
+app.hostsvc.summary.other = {n} servicios · {when}
+app.hostsvc.auto_on = Se actualiza cada 6 h
+app.hostsvc.auto_off = Actualizar a mano
+app.hostsvc.auto_tip = Clic para alternar entre actualizar cada 6 horas mientras el mapa está abierto y solo cuando presionas Descubrir
+app.hostsvc.found.one = {name}: {n} servicio ({new} nuevos, {gone} ya no están).
+app.hostsvc.found.other = {name}: {n} servicios ({new} nuevos, {gone} ya no están).

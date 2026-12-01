@@ -95,7 +95,7 @@ pub fn to_observations(records: &[Record]) -> Vec<Observation> {
                 o.model = Some(m.to_string());
             }
         } else {
-            let svc = Service { name: ty.clone(), port: Some(r.port), label: Some(r.instance()) };
+            let svc = Service { name: ty.clone(), port: Some(r.port), label: Some(r.instance()), discovered: false };
             if !o.services.contains(&svc) {
                 o.services.push(svc);
             }
